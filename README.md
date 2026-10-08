@@ -19,12 +19,14 @@
 ## Структура
 
 ```
-ubuntu-migration/
+ubuntu_migration/              # git-репозиторий
 ├── README.md
+├── .gitignore                 # не пускает в git собранные данные, логи, секреты, архивы
+├── .shellcheckrc              # настройки линтера shellcheck
 ├── collect.sh                 # запускать на СТАРОМ Ubuntu
 ├── restore.sh                 # запускать на НОВОМ Ubuntu
 ├── migration.conf             # whitelist и исключения (легко расширять)
-├── config/                    # создаётся collect.sh
+├── config/                    # создаётся collect.sh (в git только .gitkeep)
 │   ├── apt-packages.txt       # apt-mark showmanual (без ядер/драйверов/CUDA)
 │   ├── apt-packages-all.txt / apt-packages-excluded.txt / apt-sources.txt
 │   ├── snap-packages.txt      # name channel [classic]
@@ -42,14 +44,14 @@ ubuntu-migration/
 │       ├── base.yml           # conda env export --from-history (+ pip-секция)
 │       ├── <environment>.yml
 │       └── full/<env>.yml     # точные версии (fallback, если portable-spec не решится)
-├── home/                      # whitelisted файлы из $HOME
+├── home/                      # whitelisted файлы из $HOME (в git только .gitkeep)
 │   ├── .gitconfig  .gitignore_global  .zshrc  .zprofile  .zshenv  .p10k.zsh ...
 │   ├── .ssh/                  # config, known_hosts, *.pub  (без приватных ключей!)
 │   ├── .oh-my-zsh/custom/     # только ваши кастомизации (не git-репозитории)
 │   ├── .config/               # только whitelist (Code/User, jupyter, gh, tmux, systemd/user, ...)
 │   └── .local/                # share/fonts, bin
 ├── secrets/                   # ТОЛЬКО зашифрованные *.tar.gz.gpg (опционально)
-├── logs/                      # логи collect/restore
+├── logs/                      # логи collect/restore (не в git)
 ├── MANIFEST.txt               # список собранных файлов
 ├── MANUAL-TRANSFER-REQUIRED.txt  # что НЕ перенесено и требует ручного переноса
 └── scripts/
@@ -67,18 +69,18 @@ ubuntu-migration/
 ## 1. Сбор данных на старом Ubuntu
 
 ```bash
-cd ~/ubuntu-migration            # где лежит проект
+cd ~/ubuntu_migration            # где лежит проект
 chmod +x collect.sh restore.sh scripts/*.sh
 ./collect.sh
 ```
 
 Скрипт запускается **от обычного пользователя**, не через `sudo`, и ничего в системе не меняет.
-Повторный запуск пересоздаёт `config/` и `home/` с актуальными данными.
+Повторный запуск пересоздаёт `config/` и `home/` с актуальными данными. Файлы `.gitkeep` при этом сохраняются, и рабочее дерево git остаётся чистым.
 
 После завершения:
 
 1. Посмотрите итоговую сводку и **`MANUAL-TRANSFER-REQUIRED.txt`**. В нём перечислено, что не попало в bundle: приватные SSH-ключи, GPG secret keys, файлы с токенами, большие файлы из `~/.local/bin`, а также файлы, в которых сканер нашёл похожие на секреты строки.
-2. Рядом с проектом появится архив `../ubuntu-migration-<host>-<дата>.tar.gz`.
+2. На уровень выше проекта (в `~/`) появится архив `ubuntu-migration-<host>-<дата>.tar.gz`. Внутри него лежит папка проекта `ubuntu_migration/` вместе с собранными `config/` и `home/`, без `.git`, `logs/` и `secrets/`.
 
 Опции:
 
@@ -99,25 +101,32 @@ chmod +x collect.sh restore.sh scripts/*.sh
 
 ```bash
 # вариант A: флешка
-cp ../ubuntu-migration-*.tar.gz /media/$USER/USB/
+cp ~/ubuntu-migration-*.tar.gz /media/$USER/USB/
 
 # вариант B: напрямую по сети (на новом ПК должен быть установлен openssh-server)
-scp ../ubuntu-migration-*.tar.gz user@new-pc.local:~
+scp ~/ubuntu-migration-*.tar.gz user@new-pc.local:~
 ```
 
 На новом ПК:
 
 ```bash
-tar -xzf ubuntu-migration-*.tar.gz -C ~
-cd ~/ubuntu-migration
+tar -xzf ubuntu-migration-*.tar.gz -C ~      # → ~/ubuntu_migration
+cd ~/ubuntu_migration
 ```
 
-Если вы делали `--with-secrets`, перенесите **отдельно** файл `secrets/secrets-*.tar.gz.gpg` в `~/ubuntu-migration/secrets/`. В основной архив он намеренно не включается.
+Вариант C — через git: сам toolkit берётся из репозитория, а собранные данные по-прежнему переносятся архивом, потому что в git их нет (см. раздел «Git»):
+
+```bash
+git clone git@github.com:<you>/ubuntu-migration.git ~/ubuntu_migration
+tar -xzf ubuntu-migration-*.tar.gz -C ~      # добавит config/ и home/ в ту же папку
+```
+
+Если вы делали `--with-secrets`, перенесите **отдельно** файл `secrets/secrets-*.tar.gz.gpg` в `~/ubuntu_migration/secrets/`. В основной архив он намеренно не включается.
 
 ## 3. Восстановление на новом Ubuntu
 
 ```bash
-cd ~/ubuntu-migration
+cd ~/ubuntu_migration
 chmod +x restore.sh
 ./restore.sh
 ```
@@ -213,6 +222,34 @@ tar -C ~ -xf /media/$USER/DISK/home-data.tar
 
 ---
 
+## Git
+
+Проект — git-репозиторий. По умолчанию в git попадает **только сам toolkit**: скрипты, `migration.conf` и документация.
+Всё, что собрано с конкретной машины, игнорируется через `.gitignore`. Поэтому репозиторий можно безопасно хранить даже в публичном GitHub.
+
+| В git | Не в git (`.gitignore`) |
+|---|---|
+| `collect.sh`, `restore.sh`, `scripts/`, `migration.conf` | `config/*`, `home/*` (ваши данные) |
+| `README.md`, `.gitignore`, `.shellcheckrc` | `MANIFEST.txt`, `MANUAL-TRANSFER-REQUIRED.txt` |
+| `config/.gitkeep`, `home/.gitkeep`, `logs/.gitkeep` | `logs/*` |
+| `secrets/README.md` | `secrets/*` (даже зашифрованные `.gpg`) |
+| | `*.tar.gz`, `*.zip` (архивы bundle) |
+
+Публикация на GitHub:
+
+```bash
+cd ~/ubuntu_migration
+git remote add origin git@github.com:<you>/ubuntu-migration.git
+git push -u origin master
+```
+
+Изменили `migration.conf` или скрипты? Закоммитьте изменения: `git add -A && git commit -m "..."`.
+
+**Хранить собранный bundle в git** тоже можно, но **только в приватном репозитории**. Для этого удалите из `.gitignore` блок «Collected data». Учтите, что в bundle попадают `known_hosts`, `.gitconfig`, конфиги и списки программ.
+Секреты (`secrets/`) коммитить не рекомендуется даже в зашифрованном виде.
+
+---
+
 ## Безопасность и секреты
 
 **По умолчанию** в bundle не попадают:
@@ -239,7 +276,7 @@ tar -C ~ -xf /media/$USER/DISK/home-data.tar
 
 Архив содержит приватные SSH-ключи, `gpg --export-secret-keys` вместе с ownertrust и файлы из `SECRET_PATHS`.
 Открытый текст существует только во временной папке с правами 0700 (в `/dev/shm`, если есть) и удаляется через `shred` после использования.
-Файлы `secrets/` исключены из основного `.tar.gz` и из git (`.gitignore`).
+Файлы `secrets/` исключены из основного `.tar.gz` и из git (см. раздел «Git»).
 
 Ручной вариант без toolkit:
 
