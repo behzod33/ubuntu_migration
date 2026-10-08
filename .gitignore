@@ -1,0 +1,21 @@
+# --- Runtime output ---------------------------------------------------------
+logs/*
+!logs/.gitkeep
+
+# Packaged bundles / archives
+*.tar.gz
+*.zip
+
+# --- Secrets: never commit (even encrypted) ---------------------------------
+secrets/*
+!secrets/README.md
+
+# --- Collected data from a real machine (personal) --------------------------
+# Ignored by default so the toolkit can be pushed to a public repo safely.
+# To version your own bundle in a PRIVATE repo, delete this block.
+config/*
+!config/.gitkeep
+home/*
+!home/.gitkeep
+MANIFEST.txt
+MANUAL-TRANSFER-REQUIRED.txt

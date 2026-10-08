@@ -1,0 +1,4 @@
+# "~/path" strings are intentional, human-readable messages
+disable=SC2088
+external-sources=true
+source-path=SCRIPTDIR
