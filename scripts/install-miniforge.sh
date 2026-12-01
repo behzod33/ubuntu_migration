@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Ubuntu Migration Toolkit - install-miniforge.sh
+# Linux Migration Toolkit - install-miniforge.sh
 #
 #   install   fresh Miniforge install into $MINIFORGE_DIR (default ~/miniforge3)
 #             + `conda init` for bash/zsh if the rc files lack it
@@ -27,7 +27,7 @@ install_miniforge() {
   if conda_bin="$(find_conda)"; then
     ok "conda already installed: $conda_bin ($("$conda_bin" --version 2>/dev/null))"
   else
-    has_cmd curl || apt_ensure curl
+    has_cmd curl || pkg_ensure curl
     local os arch url installer
     os="$(uname -s)"; arch="$(uname -m)"
     url="https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-${os}-${arch}.sh"
@@ -240,9 +240,9 @@ install_pip_packages() {
   esac
   case "$target" in
     venv)
-      # Ubuntu 23.04+ forbids pip into the system Python (PEP 668): use a venv.
+      # Most current distributions forbid pip into the system Python (PEP 668): use a venv.
       if [[ ! -x "$MIGRATION_VENV/bin/python" ]]; then
-        apt_ensure python3-venv python3-pip || true
+        pkg_ensure python3-venv python3-pip || true
         python3 -m venv "$MIGRATION_VENV"
         "$MIGRATION_VENV/bin/python" -m pip install -q --upgrade pip || true
         ok "created venv $MIGRATION_VENV"
@@ -251,9 +251,9 @@ install_pip_packages() {
       pip_install_list "$MIGRATION_VENV/bin/python" "$list"
       ;;
     user)
-      apt_ensure python3-pip || true
+      pkg_ensure python3-pip || true
       local -a extra=(--user)
-      if compgen -G "/usr/lib/python3*/EXTERNALLY-MANAGED" >/dev/null; then
+      if [[ -e "$(/usr/bin/python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/EXTERNALLY-MANAGED" ]]; then
         extra+=(--break-system-packages)
         warn "installing into ~/.local with --break-system-packages (you chose --pip-target user)"
       fi

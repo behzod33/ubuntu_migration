@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Ubuntu Migration Toolkit - install-apt.sh
+# Linux Migration Toolkit - install-packages.sh
 #
 # Package installation from the manifests in config/:
 #   prereqs           base tools needed by the toolkit (curl, git, rsync, ...)
-#   ppa               re-add Launchpad PPAs found in config/apt-sources.txt
-#   apt               install config/apt-packages.txt (only missing + available)
+#   ppa               re-add Launchpad PPAs from config/apt-sources.txt (Ubuntu only)
+#   packages          install config/<apt|dnf|pacman>-packages.txt (only missing +
+#                     available; names from another family are translated)
 #   snap              install config/snap-packages.txt
 #   flatpak           install config/flatpak-packages.txt
-#   ensure PKG...     install the given apt packages if missing
+#   ensure PKG...     install the given system packages if missing
 #
-# Usage: scripts/install-apt.sh <command> [<command> ...]
+# Usage: scripts/install-packages.sh <command> [<command> ...]
 # =============================================================================
 set -Eeuo pipefail
 
 # shellcheck source=lib/common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/common.sh"
+load_migration_conf
 umt_enable_err_trap
 require_not_root
 
-PREREQ_PACKAGES=(ca-certificates curl wget git rsync gnupg unzip fontconfig software-properties-common apt-transport-https)
+PREREQ_PACKAGES=(ca-certificates curl wget git rsync gnupg unzip fontconfig diffutils)
+if is_ubuntu_based; then
+  PREREQ_PACKAGES+=(software-properties-common apt-transport-https)
+fi
 
 install_prereqs() {
-  if apt_ensure "${PREREQ_PACKAGES[@]}"; then
+  if pkg_ensure "${PREREQ_PACKAGES[@]}"; then
     ok "prerequisites present: ${PREREQ_PACKAGES[*]}"
   else
     warn "some prerequisites failed to install"
@@ -32,9 +37,9 @@ install_prereqs() {
 ensure_packages() {
   local p failed=()
   for p in "$@"; do
-    if dpkg_installed "$p"; then
+    if pkg_installed "$(_pkg_native_name "$p")"; then
       ok "$p already installed"
-    elif apt_ensure "$p"; then
+    elif pkg_ensure "$p"; then
       ok "$p installed"
     else
       failed+=("$p")
@@ -58,7 +63,11 @@ restore_ppas() {
     skip "no PPAs used on the old machine"
     return 0
   fi
-  apt_ensure software-properties-common || { warn "software-properties-common missing; cannot add PPAs"; return 0; }
+  if ! is_ubuntu_based; then
+    skip "PPAs only work on Ubuntu based systems: ${ppas[*]}"
+    return 0
+  fi
+  pkg_ensure software-properties-common || { warn "software-properties-common missing; cannot add PPAs"; return 0; }
   for ppa in "${ppas[@]}"; do
     owner="${ppa%%/*}"; name="${ppa#*/}"
     if grep -rqsE "ppa\.launchpad(content)?\.net/$owner/$name/" /etc/apt/sources.list /etc/apt/sources.list.d/; then
@@ -82,74 +91,110 @@ restore_ppas() {
     fi
   done
   if ((added)); then
-    apt_invalidate_update
+    pkg_invalidate_update
   fi
   local other
-  other="$(grep -vE '^(#|$)' "$src" | grep -vE 'ppa\.launchpad|(archive|security|ports)\.ubuntu\.com|packages\.microsoft\.com/repos/(code|vscode)' || true)"
+  other="$(grep -vE '^(#|$)' "$src" | grep -vE 'ppa\.launchpad|(archive|security|ports)\.ubuntu\.com|(deb|security|ftp[^/]*)\.debian\.org|packages\.microsoft\.com/repos/(code|vscode)' || true)"
   if [[ -n "$other" ]]; then
     warn "third-party APT repositories are not re-added automatically (add them manually if needed):"
     printf '    %s\n' "$other" >&2
   fi
 }
 
-# --- APT ---------------------------------------------------------------------
-install_apt_packages() {
-  local list="$UMT_CONFIG_DIR/apt-packages.txt"
+# --- System packages ---------------------------------------------------------
+# Print the packages that replace PKG of family FROM on this system (one per
+# line). Nothing is printed if PKG_MAP says that it is not needed ("-").
+translate_package() { # PKG FROM
+  local row debian fedora arch source target
+  for row in "${PKG_MAP[@]}"; do
+    IFS='|' read -r debian fedora arch <<<"$row"
+    case "$2" in
+      debian) source=$debian ;;
+      fedora) source=$fedora ;;
+      arch)   source=$arch ;;
+      *)      source="" ;;
+    esac
+    [[ "$source" == "$1" ]] || continue
+    case "$PKG_FAMILY" in
+      debian) target=$debian ;;
+      fedora) target=$fedora ;;
+      arch)   target=$arch ;;
+      *)      target="-" ;;
+    esac
+    if [[ "$target" != "-" ]]; then
+      tr ' ' '\n' <<<"$target"
+    fi
+    return 0
+  done
+  printf '%s\n' "$1"
+}
+
+# Translate a manifest from another family; prints unique package names.
+translate_manifest() { # LIST FROM
+  local p
+  while IFS= read -r p; do
+    # "name:i386" is apt multiarch syntax and has no general equivalent.
+    if [[ "$p" == *:* || "$p" =~ $CROSS_EXCLUDE_REGEX ]]; then
+      continue
+    fi
+    translate_package "$p" "$2"
+  done < <(read_list "$1") | sort -u
+}
+
+install_system_packages() {
+  local from list p
+  from="$(bundle_pkg_family)"
+  list="$UMT_CONFIG_DIR/$(pkg_manager_of "$from")-packages.txt"
   if [[ ! -s "$list" ]]; then
-    skip "no config/apt-packages.txt"
+    skip "no config/$(basename "$list")"
+    install_aur_packages "$from"
     return 0
   fi
-  local native p base
-  native="$(dpkg --print-architecture)"
-  mapfile -t wanted < <(read_list "$list")
-  info "${#wanted[@]} packages in manifest"
+  pkg_supported || return 0
 
-  local -A installed=()
-  while IFS= read -r p; do
-    installed[$p]=1
-    if [[ "$p" == *":$native" ]]; then installed[${p%:*}]=1; else installed[$p:$native]=1; fi
-  done < <(dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\n' 2>/dev/null | awk -F'\t' '$2 == "installed" {print $1}')
+  local -a wanted=() missing=() available=() unavailable=() failed=()
+  if [[ "$from" == "$PKG_FAMILY" ]]; then
+    mapfile -t wanted < <(read_list "$list")
+    info "${#wanted[@]} packages in manifest"
+  else
+    mapfile -t wanted < <(translate_manifest "$list" "$from")
+    info "$(read_list "$list" | wc -l) packages in the $from manifest, ${#wanted[@]} after translation for $PKG_FAMILY"
+  fi
 
-  local -a missing=()
   for p in "${wanted[@]}"; do
-    [[ -n "${installed[$p]:-}" ]] || missing+=("$p")
+    pkg_installed "$p" || missing+=("$p")
   done
   if ((${#missing[@]} == 0)); then
-    ok "all ${#wanted[@]} APT packages are already installed"
+    ok "all ${#wanted[@]} packages are already installed"
+    install_aur_packages "$from"
     return 0
   fi
   info "${#missing[@]} packages are not installed yet; checking availability"
-  apt_update_once
+  pkg_update_once || die "package databases could not be updated"
 
-  # Candidate versions for all missing packages (batched).
-  local -A candidate=()
-  local pkg cand
-  while IFS=$'\t' read -r pkg cand; do
-    candidate[$pkg]="$cand"
-  done < <(printf '%s\n' "${missing[@]}" | xargs -r -n 200 apt-cache policy 2>/dev/null |
-           awk '/^[^ ]/ {pkg = $0; sub(/:$/, "", pkg)} /^  Candidate:/ {print pkg "\t" $2}')
-
-  local -a available=() unavailable=()
+  local available_out
+  available_out="$(pkg_filter_available "${missing[@]}")" || die "could not read the list of available packages"
+  local -A is_available=()
+  while IFS= read -r p; do
+    [[ -n "$p" ]] && is_available[$p]=1
+  done <<<"$available_out"
   for p in "${missing[@]}"; do
-    base="${p%:"$native"}"
-    cand="${candidate[$p]:-${candidate[$base]:-}}"
-    if [[ -n "$cand" && "$cand" != "(none)" ]]; then
+    if [[ -n "${is_available[$p]:-}" ]]; then
       available+=("$p")
     else
       unavailable+=("$p")
     fi
   done
 
-  local -a failed=()
   if ((${#available[@]})); then
     info "installing ${#available[@]} packages"
-    if as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "${available[@]}"; then
-      ok "installed ${#available[@]} APT packages"
+    if pkg_install_raw "${available[@]}"; then
+      ok "installed ${#available[@]} packages"
     else
       warn "bulk install failed; retrying one package at a time"
       for p in "${available[@]}"; do
-        if dpkg_installed "$p"; then continue; fi
-        if as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "$p" >/dev/null 2>&1; then
+        if pkg_installed "$p"; then continue; fi
+        if pkg_install_raw "$p" >/dev/null 2>&1; then
           ok "$p"
         else
           failed+=("$p")
@@ -160,25 +205,69 @@ install_apt_packages() {
 
   mkdir -p "$UMT_LOG_DIR"
   if ((${#unavailable[@]})); then
-    printf '%s\n' "${unavailable[@]}" >"$UMT_LOG_DIR/apt-unavailable-$UMT_RUN_ID.txt"
-    warn "${#unavailable[@]} APT packages are not available in the configured repositories (renamed in this release or from third-party repos): see logs/apt-unavailable-$UMT_RUN_ID.txt"
+    printf '%s\n' "${unavailable[@]}" >"$UMT_LOG_DIR/packages-unavailable-$UMT_RUN_ID.txt"
+    warn "${#unavailable[@]} packages are not available in the configured repositories (other name in this distribution/release, or from third-party repos): see logs/packages-unavailable-$UMT_RUN_ID.txt"
   fi
   if ((${#failed[@]})); then
-    printf '%s\n' "${failed[@]}" >"$UMT_LOG_DIR/apt-failed-$UMT_RUN_ID.txt"
-    warn "${#failed[@]} APT packages failed to install: ${failed[*]}"
+    printf '%s\n' "${failed[@]}" >"$UMT_LOG_DIR/packages-failed-$UMT_RUN_ID.txt"
+    warn "${#failed[@]} packages failed to install: ${failed[*]}"
+  fi
+  install_aur_packages "$from"
+}
+
+install_aur_packages() { # FROM
+  local p
+  local -a missing=()
+  while IFS= read -r p; do
+    if [[ "$PKG_FAMILY" != arch ]] || ! pkg_installed "$p"; then
+      missing+=("$p")
+    fi
+  done < <(read_list "$UMT_CONFIG_DIR/aur-packages.txt")
+  if [[ "$1" != arch ]] || ((${#missing[@]} == 0)); then
+    return 0
+  fi
+  if [[ "$PKG_FAMILY" != arch ]]; then
+    warn "${#missing[@]} AUR packages have no automatic replacement here: see config/aur-packages.txt"
+  elif [[ "${UMT_USE_AUR:-0}" != 1 ]]; then
+    warn "${#missing[@]} AUR packages were not installed (review them, then run: ./restore.sh --only packages --aur): ${missing[*]}"
+  elif aur_install "${missing[@]}"; then
+    ok "installed ${#missing[@]} AUR packages"
+  else
+    warn "some AUR packages failed to install: ${missing[*]}"
   fi
 }
 
 # --- Snap --------------------------------------------------------------------
+ensure_snapd() {
+  if ! has_cmd snap; then
+    if [[ "$PKG_FAMILY" == arch ]]; then
+      # snapd is only in the AUR on Arch (some derivatives package it).
+      if pkg_supported && [[ -n "$(pkg_filter_available snapd)" ]]; then
+        pkg_ensure snapd || return 1
+      else
+        aur_install snapd || return 1
+      fi
+    else
+      pkg_ensure snapd || return 1
+    fi
+  fi
+  if [[ "$PKG_FAMILY" != debian ]]; then
+    # Not done by the packages on Fedora and Arch; /snap is needed by classic snaps.
+    as_root systemctl enable --now snapd.socket || return 1
+    if [[ ! -e /snap && ! -L /snap ]]; then
+      as_root ln -s /var/lib/snapd/snap /snap || return 1
+    fi
+    as_root snap wait system seed.loaded || return 1
+  fi
+}
+
 install_snaps() {
   local list="$UMT_CONFIG_DIR/snap-packages.txt"
   if [[ ! -s "$list" ]] || [[ -z "$(read_list "$list")" ]]; then
     skip "no snap packages in manifest"
     return 0
   fi
-  if ! has_cmd snap; then
-    apt_ensure snapd || { warn "snapd is not available, skipping snaps"; return 0; }
-  fi
+  ensure_snapd || { warn "snapd is not available, skipping snaps: $(read_list "$list" | awk '{print $1}' | paste -sd' ')"; return 0; }
   local name channel flag failed=()
   while read -r name channel flag; do
     [[ -n "$name" ]] || continue
@@ -204,13 +293,22 @@ install_snaps() {
 }
 
 # --- Flatpak -----------------------------------------------------------------
+# The "fedora" remote only exists on Fedora systems: use flathub elsewhere.
+flatpak_origin() { # ORIGIN
+  if [[ "$1" == fedora ]] && ! flatpak remotes --columns=name 2>/dev/null | grep -qx fedora; then
+    echo flathub
+  else
+    echo "$1"
+  fi
+}
+
 install_flatpaks() {
   local list="$UMT_CONFIG_DIR/flatpak-packages.txt" remotes="$UMT_CONFIG_DIR/flatpak-remotes.txt"
   if [[ ! -s "$list" ]] || [[ -z "$(read_list "$list")" ]]; then
     skip "no flatpak applications in manifest"
     return 0
   fi
-  apt_ensure flatpak || { warn "flatpak could not be installed, skipping"; return 0; }
+  pkg_ensure flatpak || { warn "flatpak could not be installed, skipping"; return 0; }
 
   # Remotes: flathub (and flathub-beta) are re-added automatically.
   local -A remote_url=(
@@ -220,6 +318,7 @@ install_flatpaks() {
   local inst origin app branch failed=()
   local -A needed=()
   while IFS=$'\t' read -r inst origin app branch; do
+    origin="$(flatpak_origin "$origin")"
     [[ -n "$app" ]] && needed["$inst|$origin"]=1
   done < <(read_list "$list")
 
@@ -245,6 +344,10 @@ install_flatpaks() {
 
   while IFS=$'\t' read -r inst origin app branch; do
     [[ -n "$app" ]] || continue
+    # Branch names differ between the Fedora remote (f42) and flathub (stable).
+    if [[ "$(flatpak_origin "$origin")" != "$origin" ]]; then
+      origin=flathub; branch=stable
+    fi
     if flatpak info "$app" >/dev/null 2>&1; then
       ok "flatpak $app already installed"
       continue
@@ -264,14 +367,14 @@ install_flatpaks() {
 
 main() {
   if (($# == 0)); then
-    echo "Usage: $(basename "$0") prereqs|ppa|apt|snap|flatpak|ensure PKG..." >&2
+    echo "Usage: $(basename "$0") prereqs|ppa|packages|snap|flatpak|ensure PKG..." >&2
     exit 2
   fi
   while (($#)); do
     case "$1" in
       prereqs) install_prereqs ;;
       ppa)     restore_ppas ;;
-      apt)     install_apt_packages ;;
+      packages|apt) install_system_packages ;;
       snap)    install_snaps ;;
       flatpak) install_flatpaks ;;
       ensure)  shift; ensure_packages "$@"; break ;;

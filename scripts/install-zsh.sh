@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Ubuntu Migration Toolkit - install-zsh.sh
+# Linux Migration Toolkit - install-zsh.sh
 #
-#   zsh       install zsh (apt)
+#   zsh       install zsh (system package)
 #   ohmyzsh   fresh Oh My Zsh install (git clone; existing install is kept)
 #   plugins   re-clone custom plugins/themes recorded in
 #             config/omz-custom-repos.txt (+ powerlevel10k and well-known
@@ -30,12 +30,12 @@ install_zsh() {
     ok "zsh already installed ($(zsh --version))"
     return 0
   fi
-  apt_ensure zsh || die "failed to install zsh"
+  pkg_ensure zsh || die "failed to install zsh"
   ok "zsh installed"
 }
 
 install_ohmyzsh() {
-  has_cmd git || apt_ensure git || die "git is required for Oh My Zsh"
+  has_cmd git || pkg_ensure git || die "git is required for Oh My Zsh"
   if [[ -f "$OMZ_DIR/oh-my-zsh.sh" ]]; then
     ok "Oh My Zsh already installed at $OMZ_DIR"
     return 0

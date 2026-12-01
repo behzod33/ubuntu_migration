@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Ubuntu Migration Toolkit - restore.sh
+# Linux Migration Toolkit - restore.sh
 #
-# Run on the NEW Ubuntu machine as your normal user (not root):
+# Run on the NEW machine (Debian, Fedora or Arch based) as your normal user (not root):
 #     chmod +x restore.sh && ./restore.sh
 #
 # Reinstalls software from the manifests in config/ and restores configuration
@@ -17,8 +17,8 @@ export UMT_ROOT
 # id|description - executed in this order
 STEPS=(
   "prereqs|Install base tools (curl, git, rsync, gnupg, ...)"
-  "ppa|Re-add Launchpad PPAs"
-  "apt|Install APT packages"
+  "ppa|Re-add Launchpad PPAs (Ubuntu only)"
+  "packages|Install system packages (apt/dnf/pacman)"
   "snap|Install Snap packages"
   "flatpak|Install Flatpak applications"
   "zsh|Install Zsh"
@@ -44,7 +44,7 @@ STEPS=(
 )
 
 # Steps that need sudo (password is requested once up-front).
-ROOT_STEPS="prereqs,ppa,apt,snap,flatpak,zsh,shell-config,git,vscode"
+ROOT_STEPS="prereqs,ppa,packages,snap,flatpak,zsh,shell-config,git,vscode"
 
 usage() {
   cat <<EOF
@@ -61,8 +61,10 @@ Options:
       --update-conda-envs   Update Conda envs that already exist
       --no-chsh             Do not change the login shell to zsh
       --force-chsh          Change login shell to zsh even if it was not zsh before
+      --aur                 Arch: also install AUR packages (needs paru or yay;
+                            AUR build scripts are not reviewed by Arch)
       --no-ppa              Do not re-add PPAs
-      --force               Continue on non-Ubuntu systems
+      --force               Continue on unsupported distributions
   -v, --verbose             Verbose output
   -h, --help                Show this help
 EOF
@@ -97,6 +99,7 @@ while (($#)); do
     --update-conda-envs) export UMT_CONDA_UPDATE_EXISTING=1 ;;
     --no-chsh)           export UMT_NO_CHSH=1 ;;
     --force-chsh)        export UMT_FORCE_CHSH=1 ;;
+    --aur)               export UMT_USE_AUR=1 ;;
     --no-ppa)            SKIP="${SKIP:+$SKIP,}ppa" ;;
     --force)             FORCE=1 ;;
     -v|--verbose)        export UMT_VERBOSE=1 ;;
@@ -155,6 +158,9 @@ step_enabled() {
 
 validate_step_ids() {
   local list id s known
+  # "apt" is the old name of the "packages" step.
+  ONLY="$(sed -E 's/(^|,)apt(,|$)/\1packages\2/g' <<<"$ONLY")"
+  SKIP="$(sed -E 's/(^|,)apt(,|$)/\1packages\2/g' <<<"$SKIP")"
   for list in "$ONLY" "$SKIP"; do
     [[ -n "$list" ]] || continue
     IFS=',' read -ra ids <<<"$list"
@@ -169,15 +175,15 @@ validate_step_ids() {
 }
 
 # Step implementations: each runs sub-scripts in child processes.
-step_prereqs()           { "$SCRIPTS/install-apt.sh" prereqs; }
-step_ppa()               { "$SCRIPTS/install-apt.sh" ppa; }
-step_apt()               { "$SCRIPTS/install-apt.sh" apt; }
-step_snap()              { "$SCRIPTS/install-apt.sh" snap; }
-step_flatpak()           { "$SCRIPTS/install-apt.sh" flatpak; }
+step_prereqs()           { "$SCRIPTS/install-packages.sh" prereqs; }
+step_ppa()               { "$SCRIPTS/install-packages.sh" ppa; }
+step_packages()          { "$SCRIPTS/install-packages.sh" packages; }
+step_snap()              { "$SCRIPTS/install-packages.sh" snap; }
+step_flatpak()           { "$SCRIPTS/install-packages.sh" flatpak; }
 step_zsh()               { "$SCRIPTS/install-zsh.sh" zsh; }
 step_ohmyzsh()           { "$SCRIPTS/install-zsh.sh" ohmyzsh; }
 step_shell_config()      { run_all "$SCRIPTS/restore-config.sh shell omz-custom" "$SCRIPTS/install-zsh.sh plugins chsh"; }
-step_git()               { "$SCRIPTS/install-apt.sh" ensure git; }
+step_git()               { "$SCRIPTS/install-packages.sh" ensure git; }
 step_git_config()        { "$SCRIPTS/restore-config.sh" git; }
 step_ssh()               { "$SCRIPTS/restore-config.sh" ssh; }
 step_gpg()               { "$SCRIPTS/restore-config.sh" gpg-public; }
@@ -249,37 +255,38 @@ preflight() {
   [[ -f "$UMT_CONFIG_DIR/meta.env" ]] ||
     die "No bundle found in $UMT_DATA_DIR (config/meta.env missing). Run ./collect.sh on the old machine first."
 
-  local id="" ver="" name="" like=""
-  if [[ -r /etc/os-release ]]; then
-    # shellcheck disable=SC1091
-    id="$(. /etc/os-release && echo "${ID:-}")"
-    ver="$(. /etc/os-release && echo "${VERSION_ID:-}")"
-    name="$(. /etc/os-release && echo "${PRETTY_NAME:-}")"
-    like="$(. /etc/os-release && echo "${ID_LIKE:-}")"
-  fi
-  if [[ "$id" == ubuntu ]]; then
-    ok "OS: $name"
-  elif [[ "$like" == *ubuntu* ]]; then
-    warn "OS: $name (Ubuntu derivative) - most steps should work"
+  local id ver name old_id old_ver old_family old_arch arch
+  id="$(os_release_get ID)"
+  ver="$(os_release_get VERSION_ID)"
+  name="$(os_release_get PRETTY_NAME)"
+  if [[ -n "$PKG_FAMILY" ]]; then
+    ok "OS: ${name:-$id} ($PKG_FAMILY family, $PKG_MANAGER)"
   elif ((FORCE)); then
-    warn "OS: ${name:-unknown} is not Ubuntu - continuing because of --force"
+    warn "OS: ${name:-unknown} is not supported - continuing because of --force (system packages will not be installed)"
   else
-    die "This system is not Ubuntu (${name:-unknown}). Use --force to continue anyway."
+    die "Unsupported distribution: ${name:-unknown} (need a Debian, Fedora or Arch based system). Use --force to restore the rest anyway."
+  fi
+  if is_immutable_os; then
+    warn "image-based system: system packages will not be installed, the other steps still run"
   fi
 
-  local old_ver old_arch arch
+  old_id="$(meta_get OS_ID)"
   old_ver="$(meta_get OS_VERSION_ID)"
-  old_arch="$(meta_get ARCH)"
-  arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
-  if [[ -n "$old_ver" && "$old_ver" != "$ver" ]]; then
-    if [[ "$(printf '%s\n%s\n' "$old_ver" "$ver" | sort -V | head -n1)" == "$ver" ]]; then
-      warn "new Ubuntu $ver is OLDER than the source $old_ver - some packages may be unavailable"
-    else
-      info "Ubuntu upgrade $old_ver -> $ver: renamed packages will be reported as unavailable"
-    fi
+  old_family="$(bundle_pkg_family)"
+  if [[ "$old_family" != "$PKG_FAMILY" ]]; then
+    warn "different distribution family ($old_family -> ${PKG_FAMILY:-unknown}): package names are translated with PKG_MAP (migration.conf), not every package has an equivalent"
+  elif [[ "$old_id" != "$id" ]]; then
+    info "distribution changes ($old_id -> $id): missing packages will be reported as unavailable"
+  elif [[ -z "$old_ver" || -z "$ver" || "$old_ver" == "$ver" ]]; then
+    ok "same distribution as the source: $id${ver:+ $ver}"
+  elif [[ "$(printf '%s\n%s\n' "$old_ver" "$ver" | sort -V | head -n1)" == "$ver" ]]; then
+    warn "new $id $ver is OLDER than the source $old_ver - some packages may be unavailable"
   else
-    ok "Ubuntu version matches source ($ver)"
+    info "$id upgrade $old_ver -> $ver: renamed packages will be reported as unavailable"
   fi
+
+  old_arch="$(normalize_arch "$(meta_get ARCH)")"
+  arch="$(normalize_arch "$(dpkg --print-architecture 2>/dev/null || uname -m)")"
   if [[ -n "$old_arch" && "$old_arch" != "$arch" ]]; then
     warn "architecture differs: source $old_arch, this machine $arch - some packages/extensions may not exist"
   else
@@ -338,12 +345,30 @@ confirm() {
     fi
   done
   echo
+  if [[ "$PKG_MANAGER" == pacman ]]; then
+    echo "Arch does not support partial upgrades: if packages have to be installed,"
+    echo "the whole system is upgraded first (pacman -Syu)."
+    echo
+  fi
   echo "Existing files are never deleted; replaced files are backed up to:"
   echo "  $UMT_BACKUP_DIR"
   echo
   local answer
   read -r -p "Continue? [y/N] " answer || answer=""
   [[ "$answer" =~ ^[YyДд] ]] || { echo "Aborted."; exit 0; }
+}
+
+gpu_driver_hint() {
+  if is_ubuntu_based; then
+    echo "sudo ubuntu-drivers install"
+    return 0
+  fi
+  case "$PKG_FAMILY" in
+    debian) echo "see https://wiki.debian.org/NvidiaGraphicsDrivers" ;;
+    fedora) echo "see https://rpmfusion.org/Howto/NVIDIA" ;;
+    arch)   echo "see https://wiki.archlinux.org/title/NVIDIA" ;;
+    *)      echo "see the documentation of your distribution" ;;
+  esac
 }
 
 print_report() {
@@ -372,7 +397,7 @@ print_report() {
   if [[ -f "$UMT_DATA_DIR/MANUAL-TRANSFER-REQUIRED.txt" ]]; then
     echo "  2. Transfer items listed in MANUAL-TRANSFER-REQUIRED.txt (SSH private keys, GPG keys, tokens)."
   fi
-  echo "  3. GPU drivers for THIS hardware:  sudo ubuntu-drivers install   (then reboot)"
+  echo "  3. GPU drivers for THIS hardware (then reboot):  $(gpu_driver_hint)"
   echo "  4. Re-login to services:  gh auth login, docker login, VS Code Settings Sync, ..."
   echo "  5. Copy personal data (Documents, Projects, datasets) separately - see README.md."
   echo
@@ -384,7 +409,7 @@ print_report() {
 main() {
   validate_step_ids
   exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >>"$LOG_FILE")) 2>&1
-  section "Ubuntu Migration Toolkit - restore ($USER@$(hostname))"
+  section "Linux Migration Toolkit - restore ($USER@$(uname -n))"
   chmod +x "$SCRIPTS"/*.sh 2>/dev/null || true
   preflight
   confirm

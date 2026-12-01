@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Ubuntu Migration Toolkit - install-vscode.sh
+# Linux Migration Toolkit - install-vscode.sh
 #
-#   install      install VS Code from the official Microsoft APT repository
-#                (fallback: snap --classic). Skipped if `code` already exists
+#   install      install VS Code from the official Microsoft APT/DNF repository
+#                (Arch: repositories or, with --aur, the AUR; fallback: snap). Skipped if `code` already exists
 #                or VS Code was not used on the old machine.
 #   extensions   install extensions from config/vscode-extensions.txt
 #                (and config/codium-extensions.txt etc. for other flavours)
@@ -22,6 +22,7 @@ umt_init_tmp
 
 MS_KEYRING="/usr/share/keyrings/microsoft.gpg"
 VSCODE_SOURCES="/etc/apt/sources.list.d/vscode.sources"
+VSCODE_YUM_REPO="/etc/yum.repos.d/vscode.repo"
 
 vscode_wanted() {
   [[ "$(meta_get HAS_VSCODE)" == yes ]] ||
@@ -29,13 +30,13 @@ vscode_wanted() {
     [[ -d "$UMT_HOME_DIR/.config/Code/User" ]]
 }
 
-add_microsoft_repo() {
+add_microsoft_apt_repo() {
   if grep -rqsE 'packages\.microsoft\.com/repos/(code|vscode)' /etc/apt/sources.list /etc/apt/sources.list.d/; then
     debug "Microsoft VS Code repository already configured"
     return 0
   fi
   # Called from an `if` (errexit is off there): check every command explicitly.
-  apt_ensure wget gpg ca-certificates || return 1
+  pkg_ensure wget gpg ca-certificates || return 1
   local key="$UMT_TMP_DIR/microsoft.gpg"
   wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor --yes -o "$key" || return 1
   [[ -s "$key" ]] || return 1
@@ -48,8 +49,51 @@ Components: main
 Architectures: amd64,arm64,armhf
 Signed-By: $MS_KEYRING
 EOF
-  apt_invalidate_update
+  pkg_invalidate_update
   ok "Microsoft VS Code repository added"
+}
+
+add_microsoft_dnf_repo() {
+  if grep -rqsE 'packages\.microsoft\.com/yumrepos/(code|vscode)' /etc/yum.repos.d/; then
+    debug "Microsoft VS Code repository already configured"
+    return 0
+  fi
+  # Called from an `if` (errexit is off there): check every command explicitly.
+  as_root rpm --import https://packages.microsoft.com/keys/microsoft.asc || return 1
+  as_root tee "$VSCODE_YUM_REPO" >/dev/null <<EOF || return 1
+[code]
+name=Visual Studio Code
+baseurl=https://packages.microsoft.com/yumrepos/vscode
+enabled=1
+autorefresh=1
+type=rpm-md
+gpgcheck=1
+gpgkey=https://packages.microsoft.com/keys/microsoft.asc
+EOF
+  pkg_invalidate_update
+  ok "Microsoft VS Code repository added"
+}
+
+# The "code" package of Arch is Code - OSS: another marketplace and another
+# settings directory. The Microsoft build is visual-studio-code-bin.
+install_vscode_arch() {
+  local pkg=visual-studio-code-bin
+  pkg_supported || return 1
+  if [[ -n "$(pkg_filter_available "$pkg")" ]]; then
+    pkg_ensure "$pkg"
+  else
+    aur_install "$pkg"
+  fi
+}
+
+install_vscode_package() {
+  pkg_supported || return 1
+  case "$PKG_FAMILY" in
+    debian) add_microsoft_apt_repo && pkg_ensure code ;;
+    fedora) add_microsoft_dnf_repo && pkg_ensure code ;;
+    arch)   install_vscode_arch ;;
+    *)      return 1 ;;
+  esac
 }
 
 install_vscode() {
@@ -61,10 +105,12 @@ install_vscode() {
     skip "VS Code was not used on the old machine"
     return 0
   fi
-  if add_microsoft_repo && apt_ensure code; then
-    ok "VS Code installed from packages.microsoft.com"
+  if install_vscode_package; then
+    ok "VS Code installed"
   elif has_cmd snap && as_root snap install code --classic; then
     ok "VS Code installed from snap"
+  elif [[ "$PKG_FAMILY" == arch && "${UMT_USE_AUR:-0}" != 1 ]]; then
+    warn "VS Code is only in the AUR: install visual-studio-code-bin yourself or run ./restore.sh --only vscode,vscode-extensions --aur"
   else
     warn "VS Code installation failed"
   fi

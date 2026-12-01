@@ -1,16 +1,25 @@
-# Ubuntu Migration Toolkit
+# Linux Migration Toolkit
 
-Переносит **программное окружение и настройки** Ubuntu со старого компьютера на новый.
+Переносит **программное окружение и настройки** Linux со старого компьютера на новый.
 Сама система при этом не клонируется.
 
-> Главная идея: не клонировать старую Ubuntu, а **декларативно описать** её
+| Семейство | Менеджер пакетов | Примеры |
+|---|---|---|
+| Debian | apt | Debian, Ubuntu, Linux Mint, Pop!_OS |
+| Fedora | dnf | Fedora, RHEL, Rocky Linux, AlmaLinux, Nobara |
+| Arch | pacman | Arch Linux, Manjaro, EndeavourOS, CachyOS |
+
+Семейство определяется по `ID` и `ID_LIKE` из `/etc/os-release`. Переносить можно и между семействами, например с Ubuntu на Arch
+(см. «Перенос между семействами»).
+
+> Главная идея: не клонировать старую систему, а **декларативно описать** её
 > software/configuration state (manifests + whitelisted config) и **воспроизвести**
 > это состояние на чистой системе.
 
 - ❌ Не делает disk image, ISO или полный backup.
 - ❌ Не копирует `/usr`, `/bin`, `/sbin`, `/lib`, `/boot`, `/opt`, `/var`, `/etc/fstab`, `/etc/crypttab`, `/etc/netplan` и `/etc/udev`.
 - ❌ Не копирует драйверы NVIDIA, CUDA, образы и контейнеры Docker, установки Conda/Python, virtualenv, кэши и весь `/home`.
-- ✅ Сохраняет **списки** программ (apt, snap, flatpak, pip, conda, VS Code) и **whitelist** пользовательских конфигов.
+- ✅ Сохраняет **списки** программ (apt/dnf/pacman, snap, flatpak, pip, conda, VS Code) и **whitelist** пользовательских конфигов.
 - ✅ На новом ПК `./restore.sh` заново устанавливает программы из официальных источников и восстанавливает настройки.
 - 🔒 Режим по умолчанию безопасен. Приватные SSH- и GPG-ключи и токены в bundle не попадают. Для их переноса есть отдельный механизм с шифрованием GPG.
 
@@ -23,12 +32,13 @@ ubuntu_migration/              # git-репозиторий
 ├── README.md
 ├── .gitignore                 # не пускает в git собранные данные, логи, секреты, архивы
 ├── .shellcheckrc              # настройки линтера shellcheck
-├── collect.sh                 # запускать на СТАРОМ Ubuntu
-├── restore.sh                 # запускать на НОВОМ Ubuntu
+├── collect.sh                 # запускать на СТАРОМ ПК
+├── restore.sh                 # запускать на НОВОМ ПК
 ├── migration.conf             # whitelist и исключения (легко расширять)
 ├── config/                    # создаётся collect.sh (в git только .gitkeep)
-│   ├── apt-packages.txt       # apt-mark showmanual (без ядер/драйверов/CUDA)
-│   ├── apt-packages-all.txt / apt-packages-excluded.txt / apt-sources.txt
+│   ├── <apt|dnf|pacman>-packages.txt  # пакеты, установленные вручную (без ядер/драйверов/CUDA)
+│   ├── <...>-packages-all.txt / <...>-packages-excluded.txt / <...>-sources.txt
+│   ├── aur-packages.txt       # только Arch: пакеты не из репозиториев (обычно AUR)
 │   ├── snap-packages.txt      # name channel [classic]
 │   ├── flatpak-packages.txt / flatpak-remotes.txt
 │   ├── pip-packages.txt       # только пакеты, установленные именно pip
@@ -39,7 +49,7 @@ ubuntu_migration/              # git-репозиторий
 │   ├── git-global-config.txt  # git config --global --list --show-origin
 │   ├── gpg-public-keys.asc    # только ПУБЛИЧНЫЕ ключи
 │   ├── system-info.txt        # информация о старом ПК (для справки)
-│   ├── meta.env               # машиночитаемые метаданные (old home, версия, arch)
+│   ├── meta.env               # машиночитаемые метаданные (old home, семейство, версия, arch)
 │   └── conda/
 │       ├── base.yml           # conda env export --from-history (+ pip-секция)
 │       ├── <environment>.yml
@@ -55,8 +65,9 @@ ubuntu_migration/              # git-репозиторий
 ├── MANIFEST.txt               # список собранных файлов
 ├── MANUAL-TRANSFER-REQUIRED.txt  # что НЕ перенесено и требует ручного переноса
 └── scripts/
-    ├── lib/common.sh          # общие функции (логирование, backup, rsync, apt...)
-    ├── install-apt.sh         # prereqs | ppa | apt | snap | flatpak | ensure PKG...
+    ├── lib/common.sh          # общие функции (логирование, backup, rsync...)
+    ├── lib/pkg.sh             # определение дистрибутива, работа с apt/dnf/pacman
+    ├── install-packages.sh    # prereqs | ppa | packages | snap | flatpak | ensure PKG...
     ├── install-zsh.sh         # zsh | ohmyzsh | plugins | chsh
     ├── install-miniforge.sh   # install | envs | pip
     ├── install-vscode.sh      # install | extensions
@@ -66,7 +77,7 @@ ubuntu_migration/              # git-репозиторий
 
 ---
 
-## 1. Сбор данных на старом Ubuntu
+## 1. Сбор данных на старом ПК
 
 ```bash
 cd ~/ubuntu_migration            # где лежит проект
@@ -123,7 +134,7 @@ tar -xzf ubuntu-migration-*.tar.gz -C ~      # добавит config/ и home/ �
 
 Если вы делали `--with-secrets`, перенесите **отдельно** файл `secrets/secrets-*.tar.gz.gpg` в `~/ubuntu_migration/secrets/`. В основной архив он намеренно не включается.
 
-## 3. Восстановление на новом Ubuntu
+## 3. Восстановление на новом ПК
 
 ```bash
 cd ~/ubuntu_migration
@@ -135,10 +146,10 @@ chmod +x restore.sh
 
 | # | id шага | Что делает |
 |---|---|---|
-| 1 | *(preflight)* | проверяет Ubuntu, версию, архитектуру, интернет, свободное место и наличие bundle |
+| 1 | *(preflight)* | проверяет дистрибутив, версию, архитектуру, интернет, свободное место и наличие bundle |
 | 2 | `prereqs` | ставит curl, git, rsync, gnupg, fontconfig и другие базовые инструменты |
-| 3 | `ppa` | заново добавляет Launchpad PPA (если для нового релиза нет сборки, PPA удаляется обратно) |
-| 4 | `apt` | ставит **только отсутствующие и доступные** пакеты, остальные попадают в отчёт |
+| 3 | `ppa` | только Ubuntu и производные: заново добавляет Launchpad PPA (если для нового релиза нет сборки, PPA удаляется обратно) |
+| 4 | `packages` | через apt, dnf или pacman ставит **только отсутствующие и доступные** пакеты, остальные попадают в отчёт |
 | 5 | `snap` | ставит snap-пакеты с тем же каналом и флагом `--classic` |
 | 6 | `flatpak` | добавляет flathub и ставит приложения |
 | 7 | `zsh` | ставит Zsh |
@@ -150,7 +161,7 @@ chmod +x restore.sh
 | 13 | `miniforge` | **заново** ставит Miniforge в `~/miniforge3` и выполняет `conda init` |
 | 14 | `conda-envs` | создаёт окружения из YAML. Если portable-spec не решается, использует `full/<env>.yml` |
 | 15 | `pip` | ставит pip-пакеты (подробнее в разделе про pip ниже) |
-| 16 | `vscode` | ставит VS Code из официального репозитория Microsoft (запасной вариант: snap) |
+| 16 | `vscode` | ставит VS Code из официального репозитория Microsoft (apt или dnf; на Arch — из репозиториев или AUR с `--aur`; запасной вариант: snap) |
 | 17 | `vscode-extensions` | ставит расширения, которых ещё нет |
 | 18 | `vscode-config` | восстанавливает `settings.json`, `keybindings.json`, `snippets/` и профили |
 | 19 | `xdg-config` | восстанавливает остальные записи whitelist из `~/.config` |
@@ -176,11 +187,12 @@ chmod +x restore.sh
 ```bash
 ./restore.sh --list-steps                     # список id шагов
 ./restore.sh -y                               # без подтверждения
-./restore.sh --only apt,snap                  # только выбранные шаги
+./restore.sh --only packages,snap                # только выбранные шаги
 ./restore.sh --skip flatpak,ppa               # пропустить шаги
 ./restore.sh --with-secrets                   # + расшифровать secrets/*.tar.gz.gpg
 ./restore.sh --pip-target venv                # auto|conda|venv|user|skip
 ./restore.sh --update-conda-envs              # обновлять уже существующие conda env
+./restore.sh --aur                            # Arch: ставить и пакеты из AUR (нужен paru или yay)
 ./restore.sh --no-chsh                        # не менять login shell
 ./restore.sh --bundle /path/to/bundle         # bundle в другой папке
 ```
@@ -200,7 +212,7 @@ scripts/install-miniforge.sh envs
 Toolkit намеренно **не трогает** личные данные. Переносите их отдельно, без кэшей и окружений:
 
 ```bash
-# со старого ПК на новый по сети (на новом ПК: sudo apt install openssh-server)
+# со старого ПК на новый по сети (на новом ПК нужен запущенный SSH-сервер)
 rsync -aHAX --info=progress2 \
   --exclude='.cache/' --exclude='node_modules/' --exclude='.venv/' --exclude='venv/' \
   --exclude='__pycache__/' --exclude='.ipynb_checkpoints/' \
@@ -301,7 +313,10 @@ CONFIG_WHITELIST=(
 SHELL_DOTFILES=(...)   OTHER_DOTFILES=(...)   GIT_DOTFILES=(...)
 LOCAL_WHITELIST=(.local/share/fonts .local/bin)   # можно добавить .local/share/applications
 COMMON_EXCLUDES=(...)  SECRET_EXCLUDES=(...)  SECRET_PATHS=(...)
-APT_EXCLUDE_REGEX='...'   # какие apt-пакеты НЕ переносить (ядра, драйверы, CUDA, grub)
+APT_EXCLUDE_REGEX='...'   # какие пакеты НЕ переносить (ядра, драйверы, CUDA, grub)
+DNF_EXCLUDE_REGEX='...'   PACMAN_EXCLUDE_REGEX='...'
+CROSS_EXCLUDE_REGEX='...' # что НЕ переносить в другое семейство (основа системы)
+PKG_MAP=("debian|fedora|arch")   # соответствие имён пакетов
 SNAP_EXCLUDE_REGEX='...'
 OMZ_KNOWN_REPOS=(...)     # известные плагины zsh и их git URL
 ```
@@ -312,26 +327,48 @@ OMZ_KNOWN_REPOS=(...)     # известные плагины zsh и их git UR
 
 ## Важные детали
 
-**APT.** В список попадает `apt-mark showmanual`, из которого убраны ядра, `grub`/`shim`, драйверы NVIDIA, CUDA, `code` и `docker-ce*`.
-Пакеты из сторонних репозиториев (Chrome, DBeaver, ClickHouse, Docker CE, …) не ставятся, пока вы сами не добавите их репозиторий. Список таких репозиториев находится в `config/apt-sources.txt`, а недоступные пакеты перечислены в `logs/apt-unavailable-*.txt`.
-После добавления репозиториев просто запустите `./restore.sh --only apt` ещё раз.
+**Перенос между семействами.** Например, Ubuntu → Arch или Fedora → Debian:
 
-**pip.** На Ubuntu 23.04+ установка через pip в системный Python запрещена (PEP 668), поэтому при `--pip-target auto`:
+- имена переводятся по таблице `PKG_MAP` в `migration.conf`: `build-essential` → `base-devel` на Arch и `gcc gcc-c++ make` на Fedora;
+- если строки в таблице нет, пакет ищется под тем же именем. Совпадение имени не гарантирует, что это та же программа;
+- основа старой системы (ядро, загрузчик, systemd, SELinux/AppArmor, экранные менеджеры) не переносится (`CROSS_EXCLUDE_REGEX`);
+- ненайденные пакеты записываются в `logs/packages-unavailable-*.txt`. Подходящую строку можно добавить в `PKG_MAP` и повторить `./restore.sh --only packages`;
+- dotfiles копируются как есть. Пути к программам и алиасы вроде `apt` в `.bashrc` и `.zshrc` нужно проверить вручную.
+
+Архивы, собранные до поддержки разных дистрибутивов, считаются собранными на системе с apt. Старое имя шага `apt` в `--only` и `--skip` тоже работает.
+
+**Arch.** Частичные обновления в Arch не поддерживаются. Если нужно поставить пакеты, сначала выполняется `pacman -Syu`, то есть обновляется вся система.
+Если обновление не удалось, пакеты не ставятся. После обновления ядра нужна перезагрузка.
+Сборочные скрипты AUR никто не проверяет, поэтому пакеты оттуда ставятся только с `--aur` и при установленном `paru` или `yay`. Перед этим просмотрите `config/aur-packages.txt`.
+Пакет `code` в Arch — это Code - OSS. Версия от Microsoft называется `visual-studio-code-bin`.
+
+**Fedora и RHEL.** RPM Fusion, COPR, EPEL и другие сторонние репозитории нужно добавить вручную. Список включённых репозиториев находится в `config/dnf-sources.txt`.
+
+**Snap и Flatpak.** На Fedora скрипт включает `snapd.socket` и создаёт `/snap`. На Arch `snapd` обычно есть только в AUR, поэтому нужен `--aur`.
+Приложения из flatpak-репозитория `fedora` на других системах ставятся из Flathub.
+
+**Неизменяемые системы.** На Silverblue, Kinoite, Bazzite и SteamOS системные пакеты не ставятся. Остальные шаги выполняются.
+
+**APT.** В список попадает `apt-mark showmanual`, из которого убраны ядра, `grub`/`shim`, драйверы NVIDIA, CUDA, `code` и `docker-ce*`.
+Пакеты из сторонних репозиториев (Chrome, DBeaver, ClickHouse, Docker CE, …) не ставятся, пока вы сами не добавите их репозиторий. Список таких репозиториев находится в `config/apt-sources.txt`, а недоступные пакеты перечислены в `logs/packages-unavailable-*.txt`.
+После добавления репозиториев просто запустите `./restore.sh --only packages` ещё раз.
+
+**pip.** Во многих современных дистрибутивах установка через pip в системный Python запрещена (PEP 668), поэтому при `--pip-target auto`:
 
 - если `pip-packages.txt` собран из conda base, пакеты ставятся в conda base нового Miniforge;
 - иначе пакеты ставятся в отдельный venv `~/.venvs/migrated`. Активация: `source ~/.venvs/migrated/bin/activate`.
 
 `--pip-target user` ставит пакеты в `~/.local` с флагом `--break-system-packages`. Используйте этот режим, только если понимаете последствия.
-Пакеты, которые ставились через apt (`python3-*`) или conda, в pip-список не попадают.
+Пакеты, которые ставились через системный менеджер пакетов или conda, в pip-список не попадают.
 Если закреплённая версия недоступна, ставится актуальная, и это отражается в отчёте.
 
 **Conda.** Основной YAML собирается через `conda env export --from-history`: в нём только то, что вы явно ставили, поэтому его легко переносить между машинами. Из полного экспорта к нему добавляется секция `pip:`.
 Если solver не справляется, используется `config/conda/full/<env>.yml` с точными версиями.
 Из `base.yml` при восстановлении убираются `python`, `conda` и `mamba`, чтобы не понизить версии в свежем Miniforge.
 
-**GPU и драйверы.** Драйвер подбирается под **новое** железо: `sudo ubuntu-drivers install`. CUDA и Docker устанавливаются заново по официальной документации.
+**GPU и драйверы.** Драйвер подбирается под **новое** железо. На Ubuntu: `sudo ubuntu-drivers install`, для других систем ссылка на инструкцию есть в отчёте `restore.sh`. CUDA и Docker устанавливаются заново по официальной документации.
 
-**Разные версии Ubuntu.** Если имя пакета изменилось (например, `libssl3` и `libssl3t64`), пакет попадёт в отчёт как недоступный. Обычно его аналог уже установлен.
+**Разные версии дистрибутива.** Если имя пакета изменилось (например, `libssl3` и `libssl3t64`), пакет попадёт в отчёт как недоступный. Обычно его аналог уже установлен.
 
 **Логи и отчёты.** Логи находятся в `logs/collect-*.log` и `logs/restore-*.log`. Сводка предупреждений лежит в `logs/*.report`.
 
@@ -339,5 +376,6 @@ OMZ_KNOWN_REPOS=(...)     # известные плагины zsh и их git UR
 
 ## Требования
 
-- Старый ПК: Ubuntu с `bash` 4.4+ и `rsync`. `conda`, `code`, `snap` и `flatpak` необязательны: если их нет, соответствующие шаги пропускаются.
-- Новый ПК: чистая Ubuntu (тестировалось на 24.04 и 26.04), интернет и пользователь с правом `sudo`.
+- Старый ПК: система на основе Debian, Fedora или Arch с `bash` 4.4+ и `rsync`. `conda`, `code`, `snap` и `flatpak` необязательны: если их нет, соответствующие шаги пропускаются.
+- Новый ПК: система на основе Debian, Fedora или Arch, интернет и пользователь с правом `sudo`. В Debian `sudo` может быть не настроен: его нужно установить и добавить себя в группу `sudo`.
+- Полный перенос тестировался на Ubuntu 24.04 и 26.04. Для dnf и pacman логика проверена на заглушках, а имена в `PKG_MAP` сверены со списками пакетов Fedora 44 и Arch (2026-12-01). Полная установка на Debian, Fedora и Arch не проверялась.

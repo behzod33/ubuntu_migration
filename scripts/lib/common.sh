@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # =============================================================================
-# Ubuntu Migration Toolkit - shared helpers.
+# Linux Migration Toolkit - shared helpers.
 # Source this file from other scripts; it is not meant to be executed.
 # =============================================================================
 
@@ -126,44 +126,9 @@ umt_init_tmp() {
   fi
 }
 
-# --- APT helpers -------------------------------------------------------------
-UMT_STATE_DIR="${UMT_STATE_DIR:-${TMPDIR:-/tmp}/umt-state-$(id -u)}"
-export UMT_STATE_DIR
-
-apt_update_once() {
-  mkdir -p "$UMT_STATE_DIR"
-  local stamp="$UMT_STATE_DIR/apt-updated"
-  # Re-use an update done in the last 30 minutes by this toolkit.
-  if [[ -f "$stamp" ]] && [[ -n "$(find "$stamp" -mmin -30 2>/dev/null)" ]]; then
-    return 0
-  fi
-  info "Running apt-get update"
-  if as_root apt-get update; then
-    touch "$stamp"
-  else
-    warn "apt-get update reported errors (some repositories may be broken)"
-  fi
-}
-
-apt_invalidate_update() { rm -f "$UMT_STATE_DIR/apt-updated"; }
-
-dpkg_installed() {
-  dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null | grep -qx installed
-}
-
-# Install packages that are not installed yet. Returns non-zero on failure.
-apt_ensure() {
-  local missing=() p
-  for p in "$@"; do
-    dpkg_installed "$p" || missing+=("$p")
-  done
-  if ((${#missing[@]} == 0)); then
-    return 0
-  fi
-  apt_update_once
-  info "apt install: ${missing[*]}"
-  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "${missing[@]}"
-}
+# --- Distribution / package manager helpers -----------------------------------
+# shellcheck source=pkg.sh
+source "$(dirname "${BASH_SOURCE[0]}")/pkg.sh"
 
 # --- Home path rewriting -----------------------------------------------------
 # Config files from the old machine may contain absolute paths of the old home

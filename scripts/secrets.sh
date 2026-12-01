@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Ubuntu Migration Toolkit - secrets.sh
+# Linux Migration Toolkit - secrets.sh
 #
 # Optional, explicit transfer of secrets in a GPG-encrypted archive.
 #   pack    (old PC)  ~/.ssh private keys, GPG secret keys + ownertrust and
@@ -44,7 +44,7 @@ cleanup_secure_tmp() {
 }
 
 pack() {
-  has_cmd gpg || die "gpg is required (sudo apt install gnupg)"
+  has_cmd gpg || die "gpg is required ($(pkg_install_hint "$(_pkg_native_name gnupg)"))"
   export GPG_TTY="${GPG_TTY:-$(tty 2>/dev/null || true)}"
   umask 077
   secure_tmp
@@ -95,7 +95,7 @@ pack() {
 
   mkdir -p "$UMT_SECRETS_DIR"
   local out
-  out="$UMT_SECRETS_DIR/secrets-$(hostname)-$UMT_RUN_ID.tar.gz.gpg"
+  out="$UMT_SECRETS_DIR/secrets-$(uname -n)-$UMT_RUN_ID.tar.gz.gpg"
   local -a enc
   if [[ -n "${GPG_RECIPIENT:-}" ]]; then
     enc=(--encrypt --recipient "$GPG_RECIPIENT")
@@ -112,7 +112,7 @@ pack() {
 
 unpack() {
   local archive=${1:-}
-  has_cmd gpg || apt_ensure gnupg
+  has_cmd gpg || pkg_ensure gnupg
   export GPG_TTY="${GPG_TTY:-$(tty 2>/dev/null || true)}"
   if [[ -z "$archive" ]]; then
     archive="$(ls -1t "$UMT_SECRETS_DIR"/*.tar.gz.gpg 2>/dev/null | head -n1 || true)"

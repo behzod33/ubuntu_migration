@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Ubuntu Migration Toolkit - collect.sh
+# Linux Migration Toolkit - collect.sh
 #
-# Run on the OLD Ubuntu machine as your normal user. Collects ONLY:
-#   * manifests of installed software (apt/snap/flatpak/pip/conda/VS Code)
+# Run on the OLD machine (Debian, Fedora or Arch based) as your normal user. Collects ONLY:
+#   * manifests of installed software (apt/dnf/pacman, snap, flatpak, pip,
+#     conda, VS Code)
 #   * user configuration (whitelisted dotfiles and ~/.config entries)
 # It never copies applications, binaries, system directories, caches,
 # Conda/Python installations or private keys (unless --with-secrets, which
@@ -113,7 +114,7 @@ append_manual() { printf '%s\n' "$@" >>"$MANUAL_FILE"; }
 write_header() { # FILE TITLE
   {
     printf '# %s\n' "$2"
-    printf '# collected: %s from host %s (user %s)\n' "$(date -Is)" "$(hostname)" "$USER"
+    printf '# collected: %s from host %s (user %s)\n' "$(date -Is)" "$(uname -n)" "$USER"
   } >"$1"
 }
 
@@ -153,7 +154,7 @@ prepare_output() {
   {
     echo "MANUAL TRANSFER REQUIRED"
     echo "========================"
-    echo "Generated: $(date -Is) on $(hostname)"
+    echo "Generated: $(date -Is) on $(uname -n)"
     echo
     echo "These items were intentionally NOT copied into the migration bundle."
     echo "Transfer them manually over a secure channel (USB stick you control,"
@@ -165,13 +166,10 @@ prepare_output() {
 collect_system_info() {
   local f="$UMT_CONFIG_DIR/system-info.txt" meta="$UMT_CONFIG_DIR/meta.env"
   local os_id="" os_ver="" os_name="" arch login_shell conda_base=""
-  # shellcheck disable=SC1091
-  if [[ -r /etc/os-release ]]; then
-    os_id="$(. /etc/os-release && printf '%s' "${ID:-}")"
-    os_ver="$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")"
-    os_name="$(. /etc/os-release && printf '%s' "${PRETTY_NAME:-}")"
-  fi
-  arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+  os_id="$(os_release_get ID)"
+  os_ver="$(os_release_get VERSION_ID)"
+  os_name="$(os_release_get PRETTY_NAME)"
+  arch="$(normalize_arch "$(dpkg --print-architecture 2>/dev/null || uname -m)")"
   login_shell="$(getent passwd "$USER" | cut -d: -f7)"
   local conda_bin
   if conda_bin="$(find_conda)"; then
@@ -180,12 +178,13 @@ collect_system_info() {
 
   {
     echo "COLLECTED_AT=$(date -Is)"
-    echo "OLD_HOST=$(hostname)"
+    echo "OLD_HOST=$(uname -n)"
     echo "OLD_USER=$USER"
     echo "OLD_UID=$(id -u)"
     echo "OLD_HOME=$HOME"
     echo "OS_ID=$os_id"
     echo "OS_VERSION_ID=$os_ver"
+    echo "PKG_FAMILY=$PKG_FAMILY"
     echo "ARCH=$arch"
     echo "LOGIN_SHELL=$login_shell"
     echo "CONDA_BASE=$conda_base"
@@ -195,7 +194,7 @@ collect_system_info() {
   {
     echo "# System information of the OLD machine (informational only)"
     echo "Collected:   $(date -Is)"
-    echo "Host:        $(hostname)"
+    echo "Host:        $(uname -n)"
     echo "User:        $USER (uid $(id -u))"
     echo "Home:        $HOME"
     echo "OS:          $os_name"
@@ -227,19 +226,53 @@ collect_system_info() {
   ok "config/system-info.txt, config/meta.env"
 }
 
+collect_packages() {
+  case "$PKG_MANAGER" in
+    apt)    collect_apt ;;
+    dnf)    collect_dnf ;;
+    pacman) collect_pacman ;;
+    *)      warn "unsupported distribution: system packages were not collected" ;;
+  esac
+}
+
+# Split config/<manager>-packages-all.txt into the manifest and the list of
+# excluded (hardware-specific) packages.
+write_package_manifest() { # MANAGER EXCLUDE_REGEX TITLE
+  local base="$UMT_CONFIG_DIR/$1-packages" regex=$2
+  write_header "$base.txt" "$3"
+  echo "# hardware-specific packages (kernels, drivers, bootloader) removed; see $1-packages-excluded.txt" >>"$base.txt"
+  grep -Ev "$regex" "$base-all.txt" >>"$base.txt" || true
+  grep -E "$regex" "$base-all.txt" >"$base-excluded.txt" || true
+  ok "config/$1-packages.txt: $(read_list "$base.txt" | wc -l) packages ($(wc -l <"$base-excluded.txt") excluded)"
+}
+
+collect_dnf() {
+  local all="$UMT_CONFIG_DIR/dnf-packages-all.txt" src="$UMT_CONFIG_DIR/dnf-sources.txt"
+  # dnf4 ends every record with a newline itself, dnf5 does not: drop blanks.
+  dnf -q repoquery --userinstalled --qf '%{name}\n' | sed '/^[[:space:]]*$/d' | sort -u >"$all"
+  write_package_manifest dnf "$DNF_EXCLUDE_REGEX" "DNF packages installed by the user (dnf repoquery --userinstalled)"
+  write_header "$src" "Enabled DNF repositories (third-party, RPM Fusion and COPR repos must be re-added manually)"
+  dnf -q repolist --enabled 2>/dev/null | sed 1d >>"$src" || true
+  ok "config/dnf-sources.txt"
+}
+
+collect_pacman() {
+  local all="$UMT_CONFIG_DIR/pacman-packages-all.txt" aur="$UMT_CONFIG_DIR/aur-packages.txt"
+  local src="$UMT_CONFIG_DIR/pacman-sources.txt"
+  # pacman -Q exits with 1 when nothing matches.
+  { pacman -Qqen || true; } | sort -u >"$all"
+  write_package_manifest pacman "$PACMAN_EXCLUDE_REGEX" "Explicitly installed packages from the repositories (pacman -Qqen)"
+  write_header "$aur" "Explicitly installed foreign packages, usually from the AUR (pacman -Qqem)"
+  { pacman -Qqem || true; } | { grep -Ev "$PACMAN_EXCLUDE_REGEX" || true; } | sort -u >>"$aur"
+  ok "config/aur-packages.txt: $(read_list "$aur" | wc -l) packages"
+  write_header "$src" "Enabled pacman repositories (third-party repos must be re-added manually)"
+  pacman-conf --repo-list >>"$src" || true
+  ok "config/pacman-sources.txt"
+}
+
 collect_apt() {
-  if ! has_cmd apt-mark; then
-    skip "apt-mark not found - not a Debian/Ubuntu system?"
-    return 0
-  fi
-  local all="$UMT_CONFIG_DIR/apt-packages-all.txt" out="$UMT_CONFIG_DIR/apt-packages.txt"
-  local excl="$UMT_CONFIG_DIR/apt-packages-excluded.txt"
-  apt-mark showmanual | sort -u >"$all"
-  write_header "$out" "APT packages marked as manually installed (apt-mark showmanual)"
-  echo "# hardware-specific packages (kernels, drivers, CUDA, bootloader) removed; see apt-packages-excluded.txt" >>"$out"
-  grep -Ev "$APT_EXCLUDE_REGEX" "$all" >>"$out" || true
-  grep -E "$APT_EXCLUDE_REGEX" "$all" >"$excl" || true
-  ok "config/apt-packages.txt: $(read_list "$out" | wc -l) packages ($(wc -l <"$excl") excluded)"
+  apt-mark showmanual | sort -u >"$UMT_CONFIG_DIR/apt-packages-all.txt"
+  write_package_manifest apt "$APT_EXCLUDE_REGEX" "APT packages marked as manually installed (apt-mark showmanual)"
 
   # Third-party repositories: informational + PPAs are re-added on restore.
   local src="$UMT_CONFIG_DIR/apt-sources.txt"
@@ -505,26 +538,29 @@ collect_pip() {
   python3 -m pip freeze --exclude-editable 2>/dev/null >"$full" || true
 
   {
-    echo "# pip packages installed with pip (not by apt/conda)"
+    echo "# pip packages installed with pip (not by the system package manager or conda)"
     echo "# python: $py"
     echo "# prefix: $prefix"
     echo "# source: $source"
     echo "# version: $(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
   } >"$out"
 
-  # Keep only distributions installed by pip itself; drop apt (debian) and
-  # conda-managed ones and local file:// references that cannot be reinstalled.
+  # Keep only distributions installed by pip itself; drop those managed by the
+  # system package manager or conda and local file:// references that cannot be reinstalled.
   if ! python3 - >>"$out" 2>/dev/null <<'PY'
-import json, subprocess, sys
+import json, re, subprocess, sys
 data = json.loads(subprocess.check_output(
     [sys.executable, "-m", "pip", "list", "--format=json", "-v", "--exclude-editable"],
     stderr=subprocess.DEVNULL))
 for d in sorted(data, key=lambda x: x["name"].lower()):
     installer = (d.get("installer") or "").strip().lower()
     loc = d.get("location") or ""
-    if installer in ("conda", "debian", "dpkg", "uv-conda"):
+    if installer in ("conda", "debian", "dpkg", "rpm", "uv-conda"):
         continue
     if loc.startswith("/usr/lib/python3/dist-packages"):
+        continue
+    # Fedora/Arch: distro packages live here; `sudo pip` on Arch does too.
+    if re.match(r"/usr/lib(64)?/python3\.\d+/site-packages", loc) and installer != "pip":
         continue
     print(f'{d["name"]}=={d["version"]}')
 PY
@@ -685,7 +721,7 @@ pack_secrets() {
 write_manifest() {
   local m="$UMT_DATA_DIR/MANIFEST.txt"
   {
-    echo "# Ubuntu Migration bundle manifest - $(date -Is) - $(hostname)"
+    echo "# Ubuntu Migration bundle manifest - $(date -Is) - $(uname -n)"
     echo "# size: config=$(human_size "$UMT_CONFIG_DIR") home=$(human_size "$UMT_HOME_DIR")"
     (cd "$UMT_DATA_DIR" && find config home -type f ! -name .gitkeep | sort)
   } >"$m"
@@ -696,7 +732,7 @@ make_archive() {
   local name parent archive
   name="$(basename "$UMT_DATA_DIR")"
   parent="$(dirname "$UMT_DATA_DIR")"
-  archive="$parent/ubuntu-migration-$(hostname)-$UMT_RUN_ID.tar.gz"
+  archive="$parent/ubuntu-migration-$(uname -n)-$UMT_RUN_ID.tar.gz"
   tar -C "$parent" -czf "$archive" \
     --exclude="$name/logs/*" --exclude="$name/.git" \
     --exclude="$name/secrets/*" --exclude="$name/*.tar.gz" \
@@ -710,14 +746,14 @@ make_archive() {
 
 # -----------------------------------------------------------------------------
 main() {
-  section "Ubuntu Migration Toolkit - collect ($USER@$(hostname))"
+  section "Linux Migration Toolkit - collect ($USER@$(uname -n))"
   if ! has_cmd rsync; then
-    die "rsync is required: sudo apt install rsync"
+    die "rsync is required: $(pkg_install_hint rsync)"
   fi
   prepare_output
 
   run_step "System information"          collect_system_info
-  run_step "APT packages"                collect_apt
+  run_step "System packages"             collect_packages
   run_step "Snap packages"               collect_snap
   run_step "Flatpak applications"        collect_flatpak
   run_step "Git configuration"           collect_git

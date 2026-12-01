@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Ubuntu Migration Toolkit - restore-config.sh
+# Linux Migration Toolkit - restore-config.sh
 #
 # Restores configuration from the bundle's home/ directory into $HOME.
 #  * never deletes anything in $HOME
@@ -202,7 +202,7 @@ restore_bin() {
   done < <(find "$HOME/.local/bin" -maxdepth 1 -type f -print0)
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
-    *) info "~/.local/bin is added to PATH by Ubuntu's ~/.profile at next login" ;;
+    *) info "~/.local/bin is not in PATH yet: log in again; if it is still missing, add it in your shell rc file" ;;
   esac
 }
 
@@ -231,7 +231,7 @@ restore_systemd() {
 
 refresh_font_cache() {
   if ! has_cmd fc-cache; then
-    apt_ensure fontconfig || { warn "fontconfig missing, cannot refresh font cache"; return 0; }
+    pkg_ensure fontconfig || { warn "fontconfig missing, cannot refresh font cache"; return 0; }
   fi
   if fc-cache -f >/dev/null 2>&1; then
     ok "font cache refreshed"
