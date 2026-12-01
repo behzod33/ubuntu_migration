@@ -46,6 +46,7 @@ ubuntu_migration/              # git-репозиторий
 │   ├── vscode-extensions.txt
 │   ├── omz-custom-repos.txt   # git-URL плагинов/тем Oh My Zsh (powerlevel10k...)
 │   ├── systemd-user-enabled.txt
+│   ├── gnome-settings.txt     # изменённые настройки GNOME (только из GNOME_SETTINGS)
 │   ├── git-global-config.txt  # git config --global --list --show-origin
 │   ├── gpg-public-keys.asc    # только ПУБЛИЧНЫЕ ключи
 │   ├── system-info.txt        # информация о старом ПК (для справки)
@@ -62,6 +63,7 @@ ubuntu_migration/              # git-репозиторий
 │   └── .local/                # share/fonts, bin
 ├── secrets/                   # ТОЛЬКО зашифрованные *.tar.gz.gpg (опционально)
 ├── logs/                      # логи collect/restore (не в git)
+├── skip-apps.txt              # какие программы не переносить (необязательно, не в git)
 ├── MANIFEST.txt               # список собранных файлов
 ├── MANUAL-TRANSFER-REQUIRED.txt  # что НЕ перенесено и требует ручного переноса
 └── scripts/
@@ -71,7 +73,7 @@ ubuntu_migration/              # git-репозиторий
     ├── install-zsh.sh         # zsh | ohmyzsh | plugins | chsh
     ├── install-miniforge.sh   # install | envs | pip
     ├── install-vscode.sh      # install | extensions
-    ├── restore-config.sh      # shell | omz-custom | git | ssh | vscode | xdg-config | fonts | bin | systemd | ...
+    ├── restore-config.sh      # shell | omz-custom | git | ssh | vscode | xdg-config | fonts | bin | systemd | gnome | ...
     └── secrets.sh             # pack | unpack  (GPG)
 ```
 
@@ -150,7 +152,7 @@ chmod +x restore.sh
 | 2 | `prereqs` | ставит curl, git, rsync, gnupg, fontconfig и другие базовые инструменты |
 | 3 | `ppa` | только Ubuntu и производные: заново добавляет Launchpad PPA (если для нового релиза нет сборки, PPA удаляется обратно) |
 | 4 | `packages` | через apt, dnf или pacman ставит **только отсутствующие и доступные** пакеты, остальные попадают в отчёт |
-| 5 | `snap` | ставит snap-пакеты с тем же каналом и флагом `--classic` |
+| 5 | `snap` | ставит snap-пакеты с тем же каналом и флагом `--classic`. При переносе из другого семейства на Fedora или Arch сначала ставит замены из `SNAP_MAP` |
 | 6 | `flatpak` | добавляет flathub и ставит приложения |
 | 7 | `zsh` | ставит Zsh |
 | 8 | `ohmyzsh` | **заново** устанавливает Oh My Zsh через `git clone` |
@@ -167,10 +169,11 @@ chmod +x restore.sh
 | 19 | `xdg-config` | восстанавливает остальные записи whitelist из `~/.config` |
 | 20 | `fonts` / `local-bin` | восстанавливает `~/.local/share/fonts` и `~/.local/bin` (флаг `+x` возвращается) |
 | 21 | `systemd` | восстанавливает `~/.config/systemd/user` и выполняет `systemctl --user enable` для units, включённых на старом ПК |
-| 22 | `secrets` | только при `--with-secrets`: расшифровывает и восстанавливает секреты |
-| 23 | `ssh-permissions` | выставляет права: `~/.ssh` 700, ключи и config 600, `*.pub` 644 |
-| 24 | `font-cache` | выполняет `fc-cache -f` |
-| 25 | *(отчёт)* | показывает статус каждого шага (OK, WARN, SKIPPED, FAILED), предупреждения и следующие шаги |
+| 22 | `gnome-settings` | восстанавливает настройки GNOME. Вне сеанса GNOME шаг пропускается |
+| 23 | `secrets` | только при `--with-secrets`: расшифровывает и восстанавливает секреты |
+| 24 | `ssh-permissions` | выставляет права: `~/.ssh` 700, ключи и config 600, `*.pub` 644 |
+| 25 | `font-cache` | выполняет `fc-cache -f` |
+| 26 | *(отчёт)* | показывает статус каждого шага (OK, WARN, SKIPPED, FAILED), предупреждения и следующие шаги |
 
 После завершения **выйдите из сессии и войдите снова**, чтобы применились login shell, PATH, шрифты и меню flatpak.
 
@@ -317,6 +320,9 @@ APT_EXCLUDE_REGEX='...'   # какие пакеты НЕ переносить (�
 DNF_EXCLUDE_REGEX='...'   PACMAN_EXCLUDE_REGEX='...'
 CROSS_EXCLUDE_REGEX='...' # что НЕ переносить в другое семейство (основа системы)
 PKG_MAP=("debian|fedora|arch")   # соответствие имён пакетов
+SNAP_MAP=("snap|fedora|arch")    # замены для snap-приложений
+KDE_EXCLUDE_REGEX='...'          # KDE Plasma и её стандартные приложения
+GNOME_SETTINGS=("schema key")    # какие настройки GNOME переносить
 SNAP_EXCLUDE_REGEX='...'
 OMZ_KNOWN_REPOS=(...)     # известные плагины zsh и их git URL
 ```
@@ -325,11 +331,35 @@ OMZ_KNOWN_REPOS=(...)     # известные плагины zsh и их git UR
 
 ---
 
+## Как выбрать программы
+
+Чтобы не переносить программу, добавьте её имя в файл `skip-apps.txt` в корне проекта, по одному на строку:
+
+```
+# можно писать комментарии
+virtualbox
+postman
+com.google.Chrome
+```
+
+- файл действует на системные пакеты, Snap, Flatpak и AUR. Имена можно взять из `config/*-packages.txt`;
+- подходит и старое имя, и имя замены. Если программа есть и в пакетах, и в Snap под разными именами, укажите оба;
+- если программа нужна другому пакету, менеджер пакетов всё равно может её установить. Поэтому вместе с программой указывайте её языковые пакеты;
+- `collect.sh` не меняет этот файл и добавляет его в архив. При сборе с `-o DIR` положите файл в `DIR`. Его можно изменить и на новом ПК до запуска `restore.sh`;
+- файл не удаляет уже установленные программы. VS Code, Zsh и Miniforge ставятся отдельными шагами, их отключает `--skip`.
+
+KDE Plasma и её стандартные приложения (Dolphin, Konsole, Kate, Okular и другие) не устанавливаются никогда, список задаёт `KDE_EXCLUDE_REGEX`.
+Kdenlive, Krita и KDE Connect в него не входят.
+
+---
+
 ## Важные детали
 
 **Перенос между семействами.** Например, Ubuntu → Arch или Fedora → Debian:
 
 - имена переводятся по таблице `PKG_MAP` в `migration.conf`: `build-essential` → `base-devel` на Arch и `gcc gcc-c++ make` на Fedora;
+- запись `flatpak:<id>` в таблице означает установку приложения из Flathub: на Arch так ставится Chrome;
+- snap-приложения на Fedora и Arch заменяются по таблице `SNAP_MAP`. Если замены нет, используется `snapd`, а без него приложение попадает в отчёт;
 - если строки в таблице нет, пакет ищется под тем же именем. Совпадение имени не гарантирует, что это та же программа;
 - основа старой системы (ядро, загрузчик, systemd, SELinux/AppArmor, экранные менеджеры) не переносится (`CROSS_EXCLUDE_REGEX`);
 - ненайденные пакеты записываются в `logs/packages-unavailable-*.txt`. Подходящую строку можно добавить в `PKG_MAP` и повторить `./restore.sh --only packages`;
@@ -346,6 +376,10 @@ OMZ_KNOWN_REPOS=(...)     # известные плагины zsh и их git UR
 
 **Snap и Flatpak.** На Fedora скрипт включает `snapd.socket` и создаёт `/snap`. На Arch `snapd` обычно есть только в AUR, поэтому нужен `--aur`.
 Приложения из flatpak-репозитория `fedora` на других системах ставятся из Flathub.
+
+**GNOME.** Переносятся только изменённые настройки из списка `GNOME_SETTINGS`: тёмная тема, раскладки клавиатуры, кнопки окон, рабочие столы и другие.
+Темы, шрифты, обои, избранные приложения, расширения, масштаб и питание не переносятся: они зависят от системы или оборудования.
+Восстанавливать настройки нужно в сеансе GNOME: `./restore.sh --only gnome-settings`. Прежние значения сохраняются в `~/.migration-backups/<дата>/gnome-settings.txt`.
 
 **Неизменяемые системы.** На Silverblue, Kinoite, Bazzite и SteamOS системные пакеты не ставятся. Остальные шаги выполняются.
 
@@ -378,4 +412,4 @@ OMZ_KNOWN_REPOS=(...)     # известные плагины zsh и их git UR
 
 - Старый ПК: система на основе Debian, Fedora или Arch с `bash` 4.4+ и `rsync`. `conda`, `code`, `snap` и `flatpak` необязательны: если их нет, соответствующие шаги пропускаются.
 - Новый ПК: система на основе Debian, Fedora или Arch, интернет и пользователь с правом `sudo`. В Debian `sudo` может быть не настроен: его нужно установить и добавить себя в группу `sudo`.
-- Полный перенос тестировался на Ubuntu 24.04 и 26.04. Для dnf и pacman логика проверена на заглушках, а имена в `PKG_MAP` сверены со списками пакетов Fedora 44 и Arch (2026-12-01). Полная установка на Debian, Fedora и Arch не проверялась.
+- Полный перенос тестировался на Ubuntu 24.04 и 26.04. Для dnf и pacman логика проверена на заглушках, а имена в `PKG_MAP` сверены со списками пакетов Fedora 44 и Arch (2026-12-01). Установка замен для snap и приложений из Flathub тоже проверена на заглушках, а восстановление настроек GNOME — во временном хранилище на Ubuntu 26.04. Полная установка на Debian, Fedora и Arch не проверялась.

@@ -19,7 +19,7 @@ STEPS=(
   "prereqs|Install base tools (curl, git, rsync, gnupg, ...)"
   "ppa|Re-add Launchpad PPAs (Ubuntu only)"
   "packages|Install system packages (apt/dnf/pacman)"
-  "snap|Install Snap packages"
+  "snap|Install Snap packages (or their replacements)"
   "flatpak|Install Flatpak applications"
   "zsh|Install Zsh"
   "ohmyzsh|Install Oh My Zsh (fresh)"
@@ -38,6 +38,7 @@ STEPS=(
   "fonts|Restore user fonts"
   "local-bin|Restore ~/.local/bin"
   "systemd|Restore user systemd units"
+  "gnome-settings|Restore GNOME settings"
   "secrets|Restore encrypted secrets (--with-secrets)"
   "ssh-permissions|Fix ~/.ssh permissions"
   "font-cache|Refresh font cache"
@@ -197,6 +198,7 @@ step_xdg_config()        { "$SCRIPTS/restore-config.sh" xdg-config; }
 step_fonts()             { "$SCRIPTS/restore-config.sh" fonts; }
 step_local_bin()         { "$SCRIPTS/restore-config.sh" bin; }
 step_systemd()           { "$SCRIPTS/restore-config.sh" systemd; }
+step_gnome_settings()    { "$SCRIPTS/restore-config.sh" gnome; }
 step_secrets()           { "$SCRIPTS/secrets.sh" unpack ${SECRETS_FILE:+"$SECRETS_FILE"}; }
 step_ssh_permissions()   { "$SCRIPTS/restore-config.sh" ssh-perms; }
 step_font_cache()        { "$SCRIPTS/restore-config.sh" fontcache; }

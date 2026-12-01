@@ -20,6 +20,7 @@
 #   fonts       ~/.local/share/fonts
 #   bin         ~/.local/bin
 #   systemd     ~/.config/systemd/user (+ re-enable units)
+#   gnome       GNOME settings from config/gnome-settings.txt
 #   fontcache   fc-cache -f
 #   all         everything above in a sensible order
 #
@@ -229,6 +230,45 @@ restore_systemd() {
   done < <(read_list "$list")
 }
 
+restore_gnome() {
+  local list="$UMT_CONFIG_DIR/gnome-settings.txt" backup="$UMT_BACKUP_DIR/gnome-settings.txt"
+  local schema key value old count=0
+  local -a failed=()
+  if [[ -z "$(read_list "$list")" ]]; then
+    skip "no GNOME settings in bundle"
+    return 0
+  fi
+  if [[ "${XDG_CURRENT_DESKTOP:-}" != *GNOME* ]] || ! has_cmd gsettings; then
+    skip "not a GNOME session; after logging in to GNOME run: ./restore.sh --only gnome-settings"
+    return 0
+  fi
+  while read -r schema key value; do
+    if ! old="$(gsettings get "$schema" "$key" 2>/dev/null)"; then
+      failed+=("$schema.$key")
+      continue
+    fi
+    if [[ "$old" == "$value" ]]; then
+      continue
+    fi
+    # Read the value back: without a session bus gsettings does not save it.
+    if gsettings set "$schema" "$key" "$value" 2>/dev/null &&
+       [[ "$(gsettings get "$schema" "$key")" != "$old" ]]; then
+      mkdir -p "$UMT_BACKUP_DIR"
+      printf '%s %s %s\n' "$schema" "$key" "$old" >>"$backup"
+      count=$((count + 1))
+    else
+      failed+=("$schema.$key")
+    fi
+  done < <(read_list "$list")
+  ok "GNOME settings changed: $count"
+  if ((count)); then
+    info "old values: $backup"
+  fi
+  if ((${#failed[@]})); then
+    warn "GNOME settings not applied (not supported by this version?): ${failed[*]}"
+  fi
+}
+
 refresh_font_cache() {
   if ! has_cmd fc-cache; then
     pkg_ensure fontconfig || { warn "fontconfig missing, cannot refresh font cache"; return 0; }
@@ -253,10 +293,11 @@ run_section() {
     fonts)      restore_fonts ;;
     bin)        restore_bin ;;
     systemd)    restore_systemd ;;
+    gnome)      restore_gnome ;;
     fontcache)  refresh_font_cache ;;
     all)
       local s
-      for s in shell omz-custom git ssh gpg-public vscode xdg-config fonts bin systemd ssh-perms fontcache; do
+      for s in shell omz-custom git ssh gpg-public vscode xdg-config fonts bin systemd gnome ssh-perms fontcache; do
         section "restore-config: $s"
         run_section "$s"
       done ;;
@@ -266,7 +307,7 @@ run_section() {
 
 main() {
   if (($# == 0)); then
-    sed -n '3,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
   fi
   local s

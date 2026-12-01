@@ -19,3 +19,4 @@ home/*
 !home/.gitkeep
 MANIFEST.txt
 MANUAL-TRANSFER-REQUIRED.txt
+skip-apps.txt

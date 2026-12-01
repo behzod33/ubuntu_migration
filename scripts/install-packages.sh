@@ -7,7 +7,8 @@
 #   ppa               re-add Launchpad PPAs from config/apt-sources.txt (Ubuntu only)
 #   packages          install config/<apt|dnf|pacman>-packages.txt (only missing +
 #                     available; names from another family are translated)
-#   snap              install config/snap-packages.txt
+#   snap              install config/snap-packages.txt (from another family:
+#                     replacements from SNAP_MAP first)
 #   flatpak           install config/flatpak-packages.txt
 #   ensure PKG...     install the given system packages if missing
 #
@@ -25,6 +26,22 @@ PREREQ_PACKAGES=(ca-certificates curl wget git rsync gnupg unzip fontconfig diff
 if is_ubuntu_based; then
   PREREQ_PACKAGES+=(software-properties-common apt-transport-https)
 fi
+
+# Remove applications that must not be installed: names from skip-apps.txt
+# (old or new name) and KDE (KDE_EXCLUDE_REGEX). Reads lines from stdin, the
+# name is in column FIELD. What was removed is printed to stderr.
+filter_skipped() { # [FIELD]
+  awk -v field="${1:-1}" -v kde="$KDE_EXCLUDE_REGEX" \
+      -v list=<(read_list "$UMT_DATA_DIR/skip-apps.txt") '
+    BEGIN { while ((getline line < list) > 0) skip[line] = 1 }
+    {
+      name = $field
+      sub(/^flatpak:/, "", name)
+      if (name in skip || name ~ kde) { removed = removed " " name; next }
+      print
+    }
+    END { if (removed != "") print "[INFO] not installed (skip-apps.txt or KDE):" removed > "/dev/stderr" }'
+}
 
 install_prereqs() {
   if pkg_ensure "${PREREQ_PACKAGES[@]}"; then
@@ -138,11 +155,11 @@ translate_manifest() { # LIST FROM
       continue
     fi
     translate_package "$p" "$2"
-  done < <(read_list "$1") | sort -u
+  done < <(read_list "$1" | filter_skipped) | sort -u
 }
 
 install_system_packages() {
-  local from list p
+  local from list
   from="$(bundle_pkg_family)"
   list="$UMT_CONFIG_DIR/$(pkg_manager_of "$from")-packages.txt"
   if [[ ! -s "$list" ]]; then
@@ -152,21 +169,42 @@ install_system_packages() {
   fi
   pkg_supported || return 0
 
-  local -a wanted=() missing=() available=() unavailable=() failed=()
+  local -a wanted=()
   if [[ "$from" == "$PKG_FAMILY" ]]; then
-    mapfile -t wanted < <(read_list "$list")
-    info "${#wanted[@]} packages in manifest"
+    mapfile -t wanted < <(read_list "$list" | filter_skipped)
+    info "${#wanted[@]} packages to check"
   else
     mapfile -t wanted < <(translate_manifest "$list" "$from")
     info "$(read_list "$list" | wc -l) packages in the $from manifest, ${#wanted[@]} after translation for $PKG_FAMILY"
   fi
 
-  for p in "${wanted[@]}"; do
+  install_wanted "${wanted[@]}"
+  install_aur_packages "$from"
+}
+
+# Install the given packages (native names) and "flatpak:<app-id>" entries.
+install_wanted() { # NAME...
+  local p
+  local -a native=() apps=() missing=() available=() unavailable=() failed=()
+  while IFS= read -r p; do
+    if [[ "$p" == flatpak:* ]]; then
+      apps+=("${p#flatpak:}")
+    elif [[ -n "$p" ]]; then
+      native+=("$p")
+    fi
+  done < <(printf '%s\n' "$@" | filter_skipped)
+  if ((${#apps[@]})); then
+    install_flathub_apps "${apps[@]}"
+  fi
+  if ((${#native[@]} == 0)); then
+    return 0
+  fi
+
+  for p in "${native[@]}"; do
     pkg_installed "$p" || missing+=("$p")
   done
   if ((${#missing[@]} == 0)); then
-    ok "all ${#wanted[@]} packages are already installed"
-    install_aur_packages "$from"
+    ok "all ${#native[@]} packages are already installed"
     return 0
   fi
   info "${#missing[@]} packages are not installed yet; checking availability"
@@ -205,14 +243,13 @@ install_system_packages() {
 
   mkdir -p "$UMT_LOG_DIR"
   if ((${#unavailable[@]})); then
-    printf '%s\n' "${unavailable[@]}" >"$UMT_LOG_DIR/packages-unavailable-$UMT_RUN_ID.txt"
+    printf '%s\n' "${unavailable[@]}" >>"$UMT_LOG_DIR/packages-unavailable-$UMT_RUN_ID.txt"
     warn "${#unavailable[@]} packages are not available in the configured repositories (other name in this distribution/release, or from third-party repos): see logs/packages-unavailable-$UMT_RUN_ID.txt"
   fi
   if ((${#failed[@]})); then
-    printf '%s\n' "${failed[@]}" >"$UMT_LOG_DIR/packages-failed-$UMT_RUN_ID.txt"
+    printf '%s\n' "${failed[@]}" >>"$UMT_LOG_DIR/packages-failed-$UMT_RUN_ID.txt"
     warn "${#failed[@]} packages failed to install: ${failed[*]}"
   fi
-  install_aur_packages "$from"
 }
 
 install_aur_packages() { # FROM
@@ -222,7 +259,7 @@ install_aur_packages() { # FROM
     if [[ "$PKG_FAMILY" != arch ]] || ! pkg_installed "$p"; then
       missing+=("$p")
     fi
-  done < <(read_list "$UMT_CONFIG_DIR/aur-packages.txt")
+  done < <(read_list "$UMT_CONFIG_DIR/aur-packages.txt" | filter_skipped)
   if [[ "$1" != arch ]] || ((${#missing[@]} == 0)); then
     return 0
   fi
@@ -261,13 +298,55 @@ ensure_snapd() {
   fi
 }
 
+# Moving to another family: install replacements from SNAP_MAP instead of snaps.
+# Sets SNAPS_LEFT to the manifest lines without a replacement.
+replace_snaps() { # MANIFEST_LINE...
+  local line name row snap fedora arch target
+  local -a wanted=() names=()
+  SNAPS_LEFT=()
+  for line in "$@"; do
+    name="${line%% *}"
+    target=""
+    for row in "${SNAP_MAP[@]}"; do
+      IFS='|' read -r snap fedora arch <<<"$row"
+      if [[ "$snap" == "$name" ]]; then
+        target="$fedora"
+        if [[ "$PKG_FAMILY" == arch ]]; then target="$arch"; fi
+        break
+      fi
+    done
+    case "$target" in
+      "") SNAPS_LEFT+=("$line") ;;
+      -)  debug "snap $name is not needed here" ;;
+      *)  info "snap $name -> $target"
+          read -ra names <<<"$target"
+          wanted+=("${names[@]}") ;;
+    esac
+  done
+  if ((${#wanted[@]})) && pkg_supported; then
+    install_wanted "${wanted[@]}"
+  fi
+}
+
 install_snaps() {
   local list="$UMT_CONFIG_DIR/snap-packages.txt"
   if [[ ! -s "$list" ]] || [[ -z "$(read_list "$list")" ]]; then
     skip "no snap packages in manifest"
     return 0
   fi
-  ensure_snapd || { warn "snapd is not available, skipping snaps: $(read_list "$list" | awk '{print $1}' | paste -sd' ')"; return 0; }
+  local -a SNAPS_LEFT=()
+  mapfile -t SNAPS_LEFT < <(read_list "$list" | filter_skipped)
+  if ((${#SNAPS_LEFT[@]} == 0)); then
+    skip "all snaps are skipped"
+    return 0
+  fi
+  if [[ "$(bundle_pkg_family)" != "$PKG_FAMILY" && "$PKG_FAMILY" =~ ^(fedora|arch)$ ]]; then
+    replace_snaps "${SNAPS_LEFT[@]}"
+  fi
+  if ((${#SNAPS_LEFT[@]} == 0)); then
+    return 0
+  fi
+  ensure_snapd || { warn "snapd is not available, skipping snaps: ${SNAPS_LEFT[*]%% *}"; return 0; }
   local name channel flag failed=()
   while read -r name channel flag; do
     [[ -n "$name" ]] || continue
@@ -286,7 +365,7 @@ install_snaps() {
     else
       failed+=("$name")
     fi
-  done < <(read_list "$list")
+  done < <(printf '%s\n' "${SNAPS_LEFT[@]}")
   if ((${#failed[@]})); then
     warn "snaps failed to install: ${failed[*]}"
   fi
@@ -302,17 +381,51 @@ flatpak_origin() { # ORIGIN
   fi
 }
 
+FLATHUB_URL="https://dl.flathub.org/repo/flathub.flatpakrepo"
+
+# Replacements for packages and snaps (system-wide installation).
+install_flathub_apps() { # APP_ID...
+  local app
+  local -a failed=()
+  if ! pkg_ensure flatpak; then
+    warn "flatpak could not be installed, skipping: $*"
+    return 0
+  fi
+  if ! as_root flatpak remote-add --system --if-not-exists flathub "$FLATHUB_URL"; then
+    warn "could not add flathub, skipping: $*"
+    return 0
+  fi
+  for app in "$@"; do
+    if flatpak info "$app" >/dev/null 2>&1; then
+      ok "flatpak $app already installed"
+    elif as_root flatpak install --system -y --noninteractive flathub "$app"; then
+      ok "flatpak $app"
+    else
+      failed+=("$app")
+    fi
+  done
+  if ((${#failed[@]})); then
+    warn "flatpak apps failed to install: ${failed[*]}"
+  fi
+}
+
 install_flatpaks() {
   local list="$UMT_CONFIG_DIR/flatpak-packages.txt" remotes="$UMT_CONFIG_DIR/flatpak-remotes.txt"
   if [[ ! -s "$list" ]] || [[ -z "$(read_list "$list")" ]]; then
     skip "no flatpak applications in manifest"
     return 0
   fi
+  local -a lines=()
+  mapfile -t lines < <(read_list "$list" | filter_skipped 3)
+  if ((${#lines[@]} == 0)); then
+    skip "all flatpak applications are skipped"
+    return 0
+  fi
   pkg_ensure flatpak || { warn "flatpak could not be installed, skipping"; return 0; }
 
   # Remotes: flathub (and flathub-beta) are re-added automatically.
   local -A remote_url=(
-    [flathub]="https://dl.flathub.org/repo/flathub.flatpakrepo"
+    [flathub]="$FLATHUB_URL"
     [flathub-beta]="https://flathub.org/beta-repo/flathub-beta.flatpakrepo"
   )
   local inst origin app branch failed=()
@@ -320,7 +433,7 @@ install_flatpaks() {
   while IFS=$'\t' read -r inst origin app branch; do
     origin="$(flatpak_origin "$origin")"
     [[ -n "$app" ]] && needed["$inst|$origin"]=1
-  done < <(read_list "$list")
+  done < <(printf '%s\n' "${lines[@]}")
 
   local key scope
   for key in "${!needed[@]}"; do
@@ -358,7 +471,7 @@ install_flatpaks() {
     else
       as_root flatpak install --system -y --noninteractive "$origin" "$app//${branch:-stable}" || as_root flatpak install --system -y --noninteractive "$origin" "$app" || failed+=("$app")
     fi
-  done < <(read_list "$list")
+  done < <(printf '%s\n' "${lines[@]}")
   if ((${#failed[@]})); then
     warn "flatpak apps failed to install: ${failed[*]}"
   fi

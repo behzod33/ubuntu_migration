@@ -515,6 +515,25 @@ collect_systemd_user() {
   ok "config/systemd-user-enabled.txt: $(read_list "$out" | wc -l) units"
 }
 
+# Only whitelisted keys (GNOME_SETTINGS) that the user changed: values of other
+# keys can contain private data or depend on Ubuntu themes and the hardware.
+collect_gnome() {
+  if ! has_cmd dconf; then
+    skip "dconf not found, GNOME settings were not collected"
+    return 0
+  fi
+  local out="$UMT_CONFIG_DIR/gnome-settings.txt" entry schema key value
+  write_header "$out" "GNOME settings changed by the user: <schema> <key> <value>"
+  for entry in "${GNOME_SETTINGS[@]}"; do
+    read -r schema key <<<"$entry"
+    value="$(dconf read "/$(tr . / <<<"$schema")/$key")"
+    if [[ -n "$value" ]]; then
+      printf '%s %s %s\n' "$schema" "$key" "$value" >>"$out"
+    fi
+  done
+  ok "config/gnome-settings.txt: $(read_list "$out" | wc -l) settings"
+}
+
 collect_pip() {
   local out="$UMT_CONFIG_DIR/pip-packages.txt" full="$UMT_CONFIG_DIR/pip-freeze-full.txt"
   if ! has_cmd python3; then
@@ -764,6 +783,7 @@ main() {
   run_step "VS Code settings/extensions" collect_vscode
   run_step "Fonts and ~/.local/bin"      collect_local
   run_step "User systemd units"          collect_systemd_user
+  run_step "GNOME settings"              collect_gnome
   if ((SKIP_PIP)); then STEP_RESULTS+=("SKIP | pip packages"); else run_step "pip packages" collect_pip; fi
   if ((SKIP_CONDA)); then STEP_RESULTS+=("SKIP | Conda environments"); else run_step "Conda environments" collect_conda; fi
   run_step "GPG public keys"             collect_gpg_public
