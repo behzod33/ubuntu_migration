@@ -12,6 +12,8 @@
 # Encryption: symmetric AES256 with a passphrase (default), or to a public key
 # when GPG_RECIPIENT=<key-id/email> is set. Plaintext is only staged in a
 # private (0700) temp directory, preferably in RAM (/dev/shm), and removed.
+# Passphrases are asked in the terminal (not in a GUI window) and are not kept
+# by gpg-agent.
 # =============================================================================
 set -Eeuo pipefail
 
@@ -41,6 +43,42 @@ cleanup_secure_tmp() {
     fi
     rm -rf -- "$SECRETS_TMP"
   fi
+}
+
+# All gpg calls ask in the terminal instead of a GUI window (pinentry).
+GPG_TERMINAL=(--pinentry-mode loopback)
+
+# Read a passphrase from the terminal into PASSPHRASE.
+# NEW: ask twice and require at least 8 characters.
+read_passphrase() { # new|existing
+  local again=""
+  if ! { : </dev/tty; } 2>/dev/null; then
+    die "a terminal is needed to enter the passphrase"
+  fi
+  while true; do
+    read -rs -p "Passphrase for the secrets archive: " PASSPHRASE </dev/tty
+    printf '\n' >/dev/tty
+    if [[ "$1" != new ]]; then
+      return 0
+    fi
+    if ((${#PASSPHRASE} < 8)); then
+      printf 'At least 8 characters, please.\n' >/dev/tty
+      continue
+    fi
+    read -rs -p "Repeat the passphrase: " again </dev/tty
+    printf '\n' >/dev/tty
+    if [[ "$again" == "$PASSPHRASE" ]]; then
+      return 0
+    fi
+    printf 'The passphrases do not match, try again.\n' >/dev/tty
+  done
+}
+
+# gpg reads the passphrase from file descriptor 3, so it never appears in the
+# list of processes; --no-symkey-cache: gpg-agent does not keep it.
+gpg_with_passphrase() { # GPG_ARGS...
+  gpg --batch "${GPG_TERMINAL[@]}" --no-symkey-cache --passphrase-fd 3 "$@" \
+    3< <(printf '%s\n' "$PASSPHRASE")
 }
 
 pack() {
@@ -78,7 +116,7 @@ pack() {
   # GPG secret keys.
   if [[ -n "$(gpg --list-secret-keys 2>/dev/null)" ]]; then
     info "exporting GPG secret keys (gpg may ask for each key's passphrase)"
-    if gpg --armor --export-secret-keys >"$stage/gpg/secret-keys.asc" &&
+    if gpg "${GPG_TERMINAL[@]}" --armor --export-secret-keys >"$stage/gpg/secret-keys.asc" &&
        gpg --armor --export >"$stage/gpg/public-keys.asc" &&
        gpg --export-ownertrust >"$stage/gpg/ownertrust.txt"; then
       count=$((count + 1))
@@ -96,15 +134,16 @@ pack() {
   mkdir -p "$UMT_SECRETS_DIR"
   local out
   out="$UMT_SECRETS_DIR/secrets-$(uname -n)-$UMT_RUN_ID.tar.gz.gpg"
-  local -a enc
   if [[ -n "${GPG_RECIPIENT:-}" ]]; then
-    enc=(--encrypt --recipient "$GPG_RECIPIENT")
     info "encrypting to public key $GPG_RECIPIENT"
+    tar -C "$stage" -czf - . | gpg --batch --yes --output "$out" --encrypt --recipient "$GPG_RECIPIENT"
   else
-    enc=(--symmetric --cipher-algo AES256)
-    info "encrypting with a passphrase - you will be asked for it now (remember it!)"
+    info "encrypting with a passphrase - enter it now (remember it!)"
+    local PASSPHRASE=""
+    read_passphrase new
+    tar -C "$stage" -czf - . | gpg_with_passphrase --yes --output "$out" --symmetric --cipher-algo AES256
+    PASSPHRASE=""
   fi
-  tar -C "$stage" -czf - . | gpg --yes --output "$out" "${enc[@]}"
   chmod 600 "$out"
   ok "encrypted secrets archive: $out"
   info "transfer it separately from the bundle; restore with: ./restore.sh --with-secrets"
@@ -126,7 +165,16 @@ unpack() {
   local stage="$SECRETS_TMP/stage"
   mkdir -p "$stage"
   info "decrypting $(basename "$archive")"
-  gpg --decrypt -- "$archive" | tar -C "$stage" -xzf -
+  local PASSPHRASE=""
+  if is_symmetric "$archive"; then
+    read_passphrase existing
+    if ! gpg_with_passphrase --decrypt -- "$archive" | tar -C "$stage" -xzf -; then
+      die "decryption failed (wrong passphrase?) - run the step again"
+    fi
+    PASSPHRASE=""
+  else
+    gpg "${GPG_TERMINAL[@]}" --decrypt -- "$archive" | tar -C "$stage" -xzf -
+  fi
 
   if [[ -d "$stage/home" ]]; then
     # File by file, so permissions of existing directories ($HOME, ~/.config) stay untouched.
@@ -140,7 +188,7 @@ unpack() {
   fi
   if [[ -s "$stage/gpg/secret-keys.asc" ]]; then
     gpg --batch --import "$stage/gpg/public-keys.asc" 2>/dev/null || true
-    if gpg --import "$stage/gpg/secret-keys.asc"; then
+    if gpg "${GPG_TERMINAL[@]}" --import "$stage/gpg/secret-keys.asc"; then
       ok "GPG secret keys imported"
     else
       warn "GPG secret key import failed"
@@ -150,6 +198,21 @@ unpack() {
     fi
   fi
   fix_permissions
+}
+
+# Was the archive encrypted with a passphrase (not to a public key)?
+# Reads only the tag of the first OpenPGP packet (RFC 4880, 4.2): 3 = passphrase,
+# 1 = public key. gpg --list-packets is not used: it asks for the passphrase.
+is_symmetric() { # ARCHIVE
+  local byte tag
+  byte="$(od -An -tu1 -N1 -- "$1" | tr -d ' ')"
+  [[ -n "$byte" ]] || return 1
+  if ((byte & 64)); then
+    tag=$((byte & 63))
+  else
+    tag=$(((byte >> 2) & 15))
+  fi
+  ((tag == 3))
 }
 
 fix_permissions() {
