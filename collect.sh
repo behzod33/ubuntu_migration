@@ -163,6 +163,11 @@ prepare_output() {
   } >"$MANUAL_FILE"
 }
 
+localectl_value() { # FIELD
+  has_cmd localectl || return 0
+  localectl status 2>/dev/null | sed -n "s/^ *$1: *//p" | head -n1 | sed 's/ *(unset)$//'
+}
+
 collect_system_info() {
   local f="$UMT_CONFIG_DIR/system-info.txt" meta="$UMT_CONFIG_DIR/meta.env"
   local os_id="" os_ver="" os_name="" arch login_shell conda_base=""
@@ -187,6 +192,13 @@ collect_system_info() {
     echo "PKG_FAMILY=$PKG_FAMILY"
     echo "ARCH=$arch"
     echo "LOGIN_SHELL=$login_shell"
+    # Language and keyboard layout (localectl: system and login screen).
+    echo "USER_LANG=${LANG:-}"
+    echo "SYS_LANG=$(localectl_value 'System Locale' | sed -n 's/^LANG=//p')"
+    echo "X11_LAYOUT=$(localectl_value 'X11 Layout')"
+    echo "X11_MODEL=$(localectl_value 'X11 Model')"
+    echo "X11_VARIANT=$(localectl_value 'X11 Variant')"
+    echo "X11_OPTIONS=$(localectl_value 'X11 Options')"
     echo "CONDA_BASE=$conda_base"
     echo "HAS_VSCODE=$(has_cmd code && echo yes || echo no)"
   } >"$meta"
@@ -515,23 +527,89 @@ collect_systemd_user() {
   ok "config/systemd-user-enabled.txt: $(read_list "$out" | wc -l) units"
 }
 
-# Only whitelisted keys (GNOME_SETTINGS) that the user changed: values of other
-# keys can contain private data or depend on Ubuntu themes and the hardware.
+# Only whitelisted keys (GNOME_SETTINGS): values of other keys can contain
+# private data or depend on the hardware. The values in effect are saved, so
+# the defaults of the distribution (e.g. Ubuntu's) move too.
 collect_gnome() {
-  if ! has_cmd dconf; then
-    skip "dconf not found, GNOME settings were not collected"
+  if ! has_cmd dconf && ! has_cmd gsettings; then
+    skip "dconf and gsettings not found, GNOME settings were not collected"
     return 0
   fi
   local out="$UMT_CONFIG_DIR/gnome-settings.txt" entry schema key value
-  write_header "$out" "GNOME settings changed by the user: <schema> <key> <value>"
+  write_header "$out" "GNOME settings in effect on the old machine: <schema> <key> <value>"
   for entry in "${GNOME_SETTINGS[@]}"; do
     read -r schema key <<<"$entry"
-    value="$(dconf read "/$(tr . / <<<"$schema")/$key")"
+    if ! value="$(gsettings get "$schema" "$key" 2>/dev/null)"; then
+      value="$(dconf read "/$(tr . / <<<"$schema")/$key" 2>/dev/null || true)"
+    fi
     if [[ -n "$value" ]]; then
       printf '%s %s %s\n' "$schema" "$key" "$value" >>"$out"
     fi
   done
   ok "config/gnome-settings.txt: $(read_list "$out" | wc -l) settings"
+  collect_gnome_extensions
+  collect_gnome_dconf_dirs
+  collect_templates
+}
+
+# Items of a GVariant string array: ['a', 'b'] -> a, b (one per line).
+gvariant_items() { grep -o "'[^']*'" <<<"$1" | tr -d "'" || true; }
+
+# Enabled extensions: the user's list plus those of the session (Ubuntu turns
+# its dock, desktop icons, ... on in /usr/share/gnome-shell/modes/ubuntu.json).
+collect_gnome_extensions() {
+  has_cmd gsettings || return 0
+  local out="$UMT_CONFIG_DIR/gnome-extensions.txt" mode uuid
+  local -A disabled=()
+  write_header "$out" "GNOME Shell extensions enabled on the old machine (uuid)"
+  while read -r uuid; do
+    [[ -n "$uuid" ]] && disabled[$uuid]=1
+  done < <(gvariant_items "$(gsettings get org.gnome.shell disabled-extensions 2>/dev/null)")
+  mode="$(gsettings get org.gnome.desktop.session session-name 2>/dev/null | tr -d "'")"
+  {
+    gvariant_items "$(gsettings get org.gnome.shell enabled-extensions 2>/dev/null)"
+    if [[ -n "$mode" && -f "/usr/share/gnome-shell/modes/$mode.json" ]]; then
+      awk '/"enabledExtensions"/ {on = 1} on {print} on && /\]/ {exit}' "/usr/share/gnome-shell/modes/$mode.json" |
+        grep -o '"[^"]*@[^"]*"' | tr -d '"' || true
+    fi
+  } | sort -u | while read -r uuid; do
+    if [[ -n "$uuid" && -z "${disabled[$uuid]:-}" ]]; then
+      printf '%s\n' "$uuid"
+    fi
+  done >>"$out"
+  ok "config/gnome-extensions.txt: $(read_list "$out" | wc -l) extensions"
+}
+
+# Whole dconf directories (GNOME_DCONF_DIRS), e.g. terminal profiles.
+collect_gnome_dconf_dirs() {
+  has_cmd dconf || return 0
+  local dir="$UMT_CONFIG_DIR/gnome-dconf" index path file count=0
+  index="$dir/paths.txt"
+  mkdir -p "$dir"
+  write_header "$index" "dconf directories: <file> <path> (restored with dconf load)"
+  for path in "${GNOME_DCONF_DIRS[@]}"; do
+    file="$(tr -c 'A-Za-z0-9.\n-' _ <<<"${path#/}" | sed 's/_*$//').ini"
+    if dconf dump "$path" >"$dir/$file" 2>/dev/null && [[ -s "$dir/$file" ]]; then
+      printf '%s %s\n' "$file" "$path" >>"$index"
+      count=$((count + 1))
+    else
+      rm -f -- "$dir/$file"
+    fi
+  done
+  ok "config/gnome-dconf: $count directories"
+}
+
+# File templates ("New Document" in the file manager's right-click menu).
+collect_templates() {
+  local tdir
+  tdir="$(xdg-user-dir TEMPLATES 2>/dev/null || true)"
+  if [[ -z "$tdir" || "$tdir" == "$HOME" || ! -d "$tdir" ]]; then
+    skip "no templates folder"
+    return 0
+  fi
+  mkdir -p "$UMT_CONFIG_DIR/gnome-templates"
+  rsync -a --delete -- "$tdir"/ "$UMT_CONFIG_DIR/gnome-templates"/
+  ok "templates: $(find "$UMT_CONFIG_DIR/gnome-templates" -type f | wc -l) files from $tdir"
 }
 
 collect_pip() {

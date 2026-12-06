@@ -46,11 +46,14 @@ ubuntu_migration/              # git-репозиторий
 │   ├── vscode-extensions.txt
 │   ├── omz-custom-repos.txt   # git-URL плагинов/тем Oh My Zsh (powerlevel10k...)
 │   ├── systemd-user-enabled.txt
-│   ├── gnome-settings.txt     # изменённые настройки GNOME (только из GNOME_SETTINGS)
+│   ├── gnome-settings.txt     # настройки GNOME из списка GNOME_SETTINGS (действующие значения)
+│   ├── gnome-extensions.txt   # включённые расширения GNOME Shell
+│   ├── gnome-dconf/           # целые разделы dconf (профили Ptyxis, tiling-assistant)
+│   ├── gnome-templates/       # шаблоны файлов («Создать документ» в меню правой кнопки)
 │   ├── git-global-config.txt  # git config --global --list --show-origin
 │   ├── gpg-public-keys.asc    # только ПУБЛИЧНЫЕ ключи
 │   ├── system-info.txt        # информация о старом ПК (для справки)
-│   ├── meta.env               # машиночитаемые метаданные (old home, семейство, версия, arch)
+│   ├── meta.env               # метаданные: old home, семейство, версия, arch, язык, раскладка
 │   └── conda/
 │       ├── base.yml           # conda env export --from-history (+ pip-секция)
 │       ├── <environment>.yml
@@ -73,7 +76,8 @@ ubuntu_migration/              # git-репозиторий
     ├── install-zsh.sh         # zsh | ohmyzsh | plugins | chsh
     ├── install-miniforge.sh   # install | envs | pip
     ├── install-vscode.sh      # install | extensions
-    ├── restore-config.sh      # shell | omz-custom | git | ssh | vscode | xdg-config | fonts | bin | systemd | gnome | ...
+    ├── restore-config.sh      # shell | omz-custom | git | ssh | vscode | xdg-config | fonts | bin | systemd | ...
+    ├── setup-gnome.sh         # packages | locale | settings  (GNOME как на старом ПК)
     └── secrets.sh             # pack | unpack  (GPG)
 ```
 
@@ -154,6 +158,8 @@ chmod +x restore.sh
 | 4 | `packages` | через apt, dnf или pacman ставит **только отсутствующие и доступные** пакеты, остальные попадают в отчёт |
 | 5 | `snap` | ставит snap-пакеты с тем же каналом и флагом `--classic`. При переносе из другого семейства на Fedora или Arch сначала ставит замены из `SNAP_MAP` |
 | 6 | `flatpak` | добавляет flathub и ставит приложения |
+| 6a | `locale` | язык системы и пользователя, раскладки клавиатуры для экрана входа (`localectl`); при необходимости генерирует локаль |
+| 6b | `gnome-extensions` | только Fedora и Arch с GNOME: ставит расширения (док, значки на рабочем столе, индикаторы), темы и шрифты старого ПК по `GNOME_EXTENSION_MAP` и `GNOME_LOOK_MAP`. Пакеты только из AUR — с `--aur` |
 | 7 | `zsh` | ставит Zsh |
 | 8 | `ohmyzsh` | **заново** устанавливает Oh My Zsh через `git clone` |
 | 9 | `shell-config` | восстанавливает `.zshrc`, `.p10k.zsh`, `.zprofile` и другие dotfiles и `custom/`, заново клонирует плагины и темы (powerlevel10k, zsh-autosuggestions, ...), выполняет `chsh` |
@@ -169,7 +175,7 @@ chmod +x restore.sh
 | 19 | `xdg-config` | восстанавливает остальные записи whitelist из `~/.config` |
 | 20 | `fonts` / `local-bin` | восстанавливает `~/.local/share/fonts` и `~/.local/bin` (флаг `+x` возвращается) |
 | 21 | `systemd` | восстанавливает `~/.config/systemd/user` и выполняет `systemctl --user enable` для units, включённых на старом ПК |
-| 22 | `gnome-settings` | восстанавливает настройки GNOME. Вне сеанса GNOME шаг пропускается |
+| 22 | `gnome-settings` | восстанавливает настройки GNOME, включает расширения, загружает профиль терминала Ptyxis и шаблоны файлов. Вне сеанса GNOME шаг пропускается |
 | 23 | `secrets` | только при `--with-secrets`: расшифровывает и восстанавливает секреты |
 | 24 | `ssh-permissions` | выставляет права: `~/.ssh` 700, ключи и config 600, `*.pub` 644 |
 | 25 | `font-cache` | выполняет `fc-cache -f` |
@@ -326,6 +332,10 @@ PKG_MAP=("debian|fedora|arch")   # соответствие имён пакет�
 SNAP_MAP=("snap|fedora|arch")    # замены для snap-приложений
 KDE_EXCLUDE_REGEX='...'          # KDE Plasma и её стандартные приложения
 GNOME_SETTINGS=("schema key")    # какие настройки GNOME переносить
+GNOME_EXTENSION_MAP=("old uuid|new uuid|fedora|arch")  # расширения и их пакеты
+GNOME_LOOK_MAP=("name|fedora|arch")                    # пакеты тем и шрифтов
+GNOME_DCONF_DIRS=("/org/gnome/Ptyxis/")                # разделы dconf целиком
+FAVORITE_APP_ALIASES=("old.desktop|new.desktop ...")   # другие имена избранных приложений
 SNAP_EXCLUDE_REGEX='...'
 OMZ_KNOWN_REPOS=(...)     # известные плагины zsh и их git URL
 ```
@@ -380,9 +390,18 @@ Kdenlive, Krita и KDE Connect в него не входят.
 **Snap и Flatpak.** На Fedora скрипт включает `snapd.socket` и создаёт `/snap`. На Arch `snapd` обычно есть только в AUR, поэтому нужен `--aur`.
 Приложения из flatpak-репозитория `fedora` на других системах ставятся из Flathub.
 
-**GNOME.** Переносятся только изменённые настройки из списка `GNOME_SETTINGS`: тёмная тема, раскладки клавиатуры, кнопки окон, рабочие столы и другие.
-Темы, шрифты, обои, избранные приложения, расширения, масштаб и питание не переносятся: они зависят от системы или оборудования.
-Восстанавливать настройки нужно в сеансе GNOME: `./restore.sh --only gnome-settings`. Прежние значения сохраняются в `~/.migration-backups/<дата>/gnome-settings.txt`.
+**GNOME.** Цель — чтобы GNOME на новом ПК выглядел и работал как на старом, в том числе как GNOME в Ubuntu:
+
+- **Настройки** из списка `GNOME_SETTINGS` переносятся с действующими значениями, включая значения Ubuntu по умолчанию: кнопки «свернуть» и «развернуть», тёмная тема, раскладки и их переключение, рабочие столы, настройки дока.
+- **Расширения.** Док Ubuntu заменяется на Dash to Dock с теми же настройками (слева, во всю высоту). Также ставятся Desktop Icons NG (значки и меню правой кнопки на рабочем столе), AppIndicator и Tiling Assistant. Включаются после повторного входа.
+- **Тема Yaru и шрифты Ubuntu.** Шрифты есть в репозитории Arch, Yaru и Tiling Assistant — только в AUR (нужен `--aur`). Не установленная тема или шрифт не применяется: остаются текущие.
+- **Избранные приложения в доке** переводятся на имена нового ПК (snap → обычные пакеты). Отсутствующие приложения пропускаются.
+- **Язык и раскладка.** Шаг `locale` ставит язык системы и пользователя (например, `ru_RU.UTF-8`) и раскладки `us,ru` с переключением как на старом ПК.
+- **Терминал и шаблоны.** Профиль Ptyxis переносится через dconf, шаблоны файлов — в папку «Шаблоны» (`xdg-user-dir TEMPLATES`).
+
+Обои, масштаб и питание не переносятся: они зависят от оборудования.
+Настройки применяются только в сеансе GNOME: `./restore.sh --only gnome-settings`. Прежние значения сохраняются в `~/.migration-backups/<дата>/`.
+Для GNOME на CachyOS или Arch: `./restore.sh --aur --only locale,gnome-extensions,gnome-settings`, затем выйдите и войдите снова.
 
 **Неизменяемые системы.** На Silverblue, Kinoite, Bazzite и SteamOS системные пакеты не ставятся. Остальные шаги выполняются.
 

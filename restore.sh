@@ -21,6 +21,8 @@ STEPS=(
   "packages|Install system packages (apt/dnf/pacman)"
   "snap|Install Snap packages (or their replacements)"
   "flatpak|Install Flatpak applications"
+  "locale|Set language and keyboard layout of the old machine"
+  "gnome-extensions|Install GNOME extensions, themes and fonts of the old machine"
   "zsh|Install Zsh"
   "ohmyzsh|Install Oh My Zsh (fresh)"
   "shell-config|Restore .zshrc/.p10k.zsh/dotfiles, custom plugins & themes"
@@ -38,14 +40,14 @@ STEPS=(
   "fonts|Restore user fonts"
   "local-bin|Restore ~/.local/bin"
   "systemd|Restore user systemd units"
-  "gnome-settings|Restore GNOME settings"
+  "gnome-settings|Restore GNOME settings, extensions, terminal profile, templates"
   "secrets|Restore encrypted secrets (--with-secrets)"
   "ssh-permissions|Fix ~/.ssh permissions"
   "font-cache|Refresh font cache"
 )
 
 # Steps that need sudo (password is requested once up-front).
-ROOT_STEPS="prereqs,ppa,packages,snap,flatpak,zsh,shell-config,git,vscode"
+ROOT_STEPS="prereqs,ppa,packages,snap,flatpak,locale,gnome-extensions,zsh,shell-config,git,vscode"
 
 usage() {
   cat <<EOF
@@ -181,6 +183,8 @@ step_ppa()               { "$SCRIPTS/install-packages.sh" ppa; }
 step_packages()          { "$SCRIPTS/install-packages.sh" packages; }
 step_snap()              { "$SCRIPTS/install-packages.sh" snap; }
 step_flatpak()           { "$SCRIPTS/install-packages.sh" flatpak; }
+step_locale()            { "$SCRIPTS/setup-gnome.sh" locale; }
+step_gnome_extensions()  { "$SCRIPTS/setup-gnome.sh" packages; }
 step_zsh()               { "$SCRIPTS/install-zsh.sh" zsh; }
 step_ohmyzsh()           { "$SCRIPTS/install-zsh.sh" ohmyzsh; }
 step_shell_config()      { run_all "$SCRIPTS/restore-config.sh shell omz-custom" "$SCRIPTS/install-zsh.sh plugins chsh"; }
@@ -198,7 +202,7 @@ step_xdg_config()        { "$SCRIPTS/restore-config.sh" xdg-config; }
 step_fonts()             { "$SCRIPTS/restore-config.sh" fonts; }
 step_local_bin()         { "$SCRIPTS/restore-config.sh" bin; }
 step_systemd()           { "$SCRIPTS/restore-config.sh" systemd; }
-step_gnome_settings()    { "$SCRIPTS/restore-config.sh" gnome; }
+step_gnome_settings()    { "$SCRIPTS/setup-gnome.sh" settings; }
 step_secrets()           { "$SCRIPTS/secrets.sh" unpack ${SECRETS_FILE:+"$SECRETS_FILE"}; }
 step_ssh_permissions()   { "$SCRIPTS/restore-config.sh" ssh-perms; }
 step_font_cache()        { "$SCRIPTS/restore-config.sh" fontcache; }
@@ -405,7 +409,12 @@ print_report() {
   echo
   echo "  Log:     $LOG_FILE"
   echo "  Backups: $UMT_BACKUP_DIR $( [[ -d "$UMT_BACKUP_DIR" ]] || echo '(nothing was replaced)')"
-  ls "$UMT_LOG_DIR"/*-"$UMT_RUN_ID".txt 2>/dev/null | sed 's/^/  Detail:  /' || true
+  local detail
+  for detail in "$UMT_LOG_DIR"/*-"$UMT_RUN_ID".txt; do
+    if [[ -f "$detail" ]]; then
+      echo "  Detail:  $detail"
+    fi
+  done
 }
 
 main() {

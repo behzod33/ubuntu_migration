@@ -154,7 +154,13 @@ unpack() {
   has_cmd gpg || pkg_ensure gnupg
   export GPG_TTY="${GPG_TTY:-$(tty 2>/dev/null || true)}"
   if [[ -z "$archive" ]]; then
-    archive="$(ls -1t "$UMT_SECRETS_DIR"/*.tar.gz.gpg 2>/dev/null | head -n1 || true)"
+    # The newest archive.
+    local f
+    for f in "$UMT_SECRETS_DIR"/*.tar.gz.gpg; do
+      if [[ -f "$f" && ( -z "$archive" || "$f" -nt "$archive" ) ]]; then
+        archive="$f"
+      fi
+    done
   fi
   if [[ -z "$archive" || ! -f "$archive" ]]; then
     skip "no encrypted secrets archive in $UMT_SECRETS_DIR"
