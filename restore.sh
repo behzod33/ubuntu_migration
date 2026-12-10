@@ -405,7 +405,7 @@ print_report() {
   fi
   echo "  3. GPU drivers for THIS hardware (then reboot):  $(gpu_driver_hint)"
   echo "  4. Re-login to services:  gh auth login, docker login, VS Code Settings Sync, ..."
-  echo "  5. Copy personal data (Documents, Projects, datasets) separately - see README.md."
+  echo "  5. Copy personal data (Documents, Projects, datasets) separately - see PROJECT_GUIDE.md."
   echo
   echo "  Log:     $LOG_FILE"
   echo "  Backups: $UMT_BACKUP_DIR $( [[ -d "$UMT_BACKUP_DIR" ]] || echo '(nothing was replaced)')"

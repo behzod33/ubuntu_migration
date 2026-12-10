@@ -788,7 +788,7 @@ note_other_secrets() {
   {
     echo "[other] Not migrated by design: Docker images/containers/volumes, NVIDIA drivers,"
     echo "        CUDA, Conda/Python installations, virtualenvs, caches, browser profiles,"
-    echo "        personal data (Documents, Projects, datasets...). See README.md."
+    echo "        personal data (Documents, Projects, datasets...). See PROJECT_GUIDE.md."
   } >>"$MANUAL_FILE"
 }
 
@@ -880,7 +880,7 @@ main() {
   echo "  Warnings: ${warnings:-0}   Log: $LOG_FILE"
   echo "  READ:     $MANUAL_FILE"
   echo
-  echo "Next: copy the bundle to the new PC and run ./restore.sh there (see README.md)."
+  echo "Next: copy the bundle to the new PC and run ./restore.sh there (see PROJECT_GUIDE.md)."
   if grep -q '^FAIL' <(printf '%s\n' "${STEP_RESULTS[@]}"); then
     exit 1
   fi
